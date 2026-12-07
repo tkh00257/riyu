@@ -43,16 +43,19 @@ struct RecordScreenshotIntent: AppIntent {
         let store = Store.shared
         var receipt = store.parser.parse(try await OCR.lines(from: image.data))
 
-        if !receipt.isConfident {
-            let why = receipt.problems.joined(separator: "，")
+        let why = receipt.problems.joined(separator: "，")
+        if receipt.amountUnsure {
             let guess = receipt.amountMinor.map { "，看到的是 \(Money.plain($0))" } ?? ""
             amount = try await $amount.requestValue(IntentDialog(stringLiteral: "\(why)\(guess)。这笔是多少钱？"))
             guard let v = amount, v > 0, v < 100_000_000 else { throw RecordError.badAmount }
-            currency = try await $currency.requestValue(IntentDialog(stringLiteral: "哪种货币？"))
-            kind = try await $kind.requestValue(IntentDialog(stringLiteral: "支出还是收入？"))
             receipt.amountMinor = Int((v * 100).rounded())
-            if let c = currency.flatMap({ Currency(rawValue: $0.rawValue) }) { receipt.currency = c }
+            kind = try await $kind.requestValue(IntentDialog(stringLiteral: "支出还是收入？"))
             if let k = kind.flatMap({ EntryKind(rawValue: $0.rawValue) }) { receipt.kind = k }
+        }
+        if receipt.currencyUnknown || receipt.amountUnsure {
+            let shown = receipt.amountMinor.map(Money.plain) ?? ""
+            currency = try await $currency.requestValue(IntentDialog(stringLiteral: "\(shown) 是哪种货币？"))
+            if let c = currency.flatMap({ Currency(rawValue: $0.rawValue) }) { receipt.currency = c }
         }
 
         let entry = store.entry(from: receipt)
@@ -67,7 +70,9 @@ struct RecordScreenshotIntent: AppIntent {
         let verb = entry.kind == .income ? "收入" : "支出"
         let b = BudgetEngine.today(store.data, now: Date(), calendar: store.calendar)
         let left = b.isConfigured ? "，今天还能花 \(Money.format(b.leftMinor, store.data.settings.mainCurrency, cents: false))" : ""
-        return .result(value: "已记\(verb) \(shown) · \(name)\(left)")
+        // 记的是以前的账单时说明日期，免得在“今天”里找不到。
+        let day = store.calendar.isDateInToday(entry.date) ? "" : "（记在 \(Days.key(entry.date, store.calendar))）"
+        return .result(value: "已记\(verb) \(shown) · \(name)\(day)\(left)")
     }
 }
 

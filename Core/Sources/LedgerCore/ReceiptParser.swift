@@ -22,6 +22,9 @@ public struct ParsedReceipt: Equatable, Sendable {
     public var date: Date?
     /// 空 = 认得清，可以直接记。
     public var problems: [String]
+    /// 只有币种没认出来时，只问币种就够了。
+    public var amountUnsure = false
+    public var currencyUnknown = false
     public var isConfident: Bool { amountMinor != nil && problems.isEmpty }
 }
 
@@ -45,24 +48,25 @@ public struct ReceiptParser {
     }
 
     static let amountPattern = #"(?<![\d.:])([+\-−–—]?)\s*(HK\$|HKD|US\$|USD|RMB|CNY|EUR|GBP|JPY|[¥￥$€£])?\s*([+\-−–—]?)\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?(?![\d:.])\s*(元|港币|港幣|港元|人民币|美元|HKD|CNY|RMB|USD)?"#
-    static let badContext = ["优惠", "優惠", "立减", "原价", "原價", "余额", "餘額", "抵扣", "手续费", "手續費", "积分", "積分", "折扣", "节省", "奖励", "限额", "红包", "Balance", "Discount"]
+    static let badContext = ["优惠", "優惠", "立减", "原价", "原價", "余额", "馀额", "抵扣", "手续费", "手續費", "积分", "積分", "折扣", "节省", "奖励", "限额", "红包", "Balance", "Discount"]
     static let goodContext = ["实付", "實付", "支付金额", "付款金额", "付款金額", "交易金额", "交易金額", "合计", "合計", "总计", "總計", "Total", "Amount"]
     static let incomeWords = ["收款成功", "已收款", "已存入", "退款成功", "已退款", "转入成功", "入账", "入賬", "Received", "Refunded"]
     static let notDoneWords = ["支付失败", "付款失败", "交易失败", "交易关闭", "待支付", "待付款", "等待付款", "已全额退款", "确认付款", "立即付款", "Declined", "Pending"]
-    static let cnyPageWords = ["微信支付", "零钱", "商户单号", "交易单号", "转账单号", "收单机构", "花呗", "余额宝", "支付宝", "商家订单号", "账单管理"]
+    static let cnyPageWords = ["账单管理", "账单分类", "商品说明", "商户全称", "免密支付", "微信支付", "零钱", "商户单号", "交易单号", "转账单号", "收单机构", "花呗", "余额宝", "支付宝", "商家订单号"]
     static let hkPageWords = ["AlipayHK", "WeChat Pay HK", "八达通", "八達通", "Octopus", "PayMe", "轉數快", "转数快"]
-    static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝"]
+    static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝", "联系商家", "自动扣款成功", "已支付"]
     static let merchantLabels = ["商户全称", "商戶全稱", "收款方全称", "收款方", "收款人", "商户名称", "商户", "商戶", "交易对象", "对方账户", "商品说明", "商品", "Merchant"]
 
     public func parse(_ lines: [OCRLine]) -> ParsedReceipt {
         let sorted = lines.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
-        let all = sorted.map(\.text).joined(separator: "\n")
+        // 关键词一律转成简体再比，繁体界面也能认；商家名保留原样。
+        let all = sorted.map { Self.normalize($0.text) }.joined(separator: "\n")
         var problems: [String] = []
 
         let cands = candidates(sorted).sorted { $0.score > $1.score }
         guard let best = cands.first else {
             return ParsedReceipt(kind: .expense, amountMinor: nil, currency: mainCurrency, merchant: "",
-                                 date: date(in: all), problems: ["没找到金额"])
+                                 date: paidDate(sorted), problems: ["没找到金额"], amountUnsure: true)
         }
         if best.score < 3 { problems.append("金额不太确定") }
         if let rival = cands.first(where: { $0.minor != best.minor }), best.score - rival.score < 2 {
@@ -70,6 +74,9 @@ public struct ReceiptParser {
         }
         if best.minor == 0 { problems.append("金额是 0") }
         if Self.notDoneWords.contains(where: { all.contains($0) }) { problems.append("这笔可能没付成功或已退款") }
+
+        let amountUnsure = !problems.isEmpty
+        var currencyUnknown = false
 
         let currency: Currency
         if let c = best.currency {
@@ -80,6 +87,7 @@ public struct ReceiptParser {
             currency = .CNY
         } else {
             currency = mainCurrency
+            currencyUnknown = true
             problems.append("没认出币种")
         }
 
@@ -92,7 +100,8 @@ public struct ReceiptParser {
             kind = Self.incomeWords.contains(where: { all.contains($0) }) ? .income : .expense
         }
         return ParsedReceipt(kind: kind, amountMinor: best.minor, currency: currency,
-                             merchant: merchant(sorted, amount: best.line), date: date(in: all), problems: problems)
+                             merchant: merchant(sorted, amount: best.line), date: paidDate(sorted), problems: problems,
+                             amountUnsure: amountUnsure, currencyUnknown: currencyUnknown)
     }
 
     func candidates(_ lines: [OCRLine]) -> [Candidate] {
@@ -121,7 +130,7 @@ public struct ReceiptParser {
                 if hasCents { score += 0.5 }
                 let matched = ns.substring(with: m.range).trimmingCharacters(in: .whitespaces)
                 if matched.count == text.trimmingCharacters(in: .whitespaces).count { score += 0.5 }
-                let row = lines.filter { abs($0.y - line.y) < 0.012 }.map(\.text).joined(separator: " ")
+                let row = Self.normalize(lines.filter { abs($0.y - line.y) < 0.012 }.map(\.text).joined(separator: " "))
                 if Self.badContext.contains(where: { row.contains($0) }) { score -= 4 }
                 if Self.goodContext.contains(where: { row.contains($0) }) { score += 1.5 }
                 let sign = signText.isEmpty ? 0 : (signText == "+" ? 1 : -1)
@@ -153,6 +162,23 @@ public struct ReceiptParser {
         }
     }
 
+    static func normalize(_ t: String) -> String {
+        let hans = t.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? t
+        return hans.replacingOccurrences(of: "帐", with: "账")
+            .replacingOccurrences(of: "[–—−]", with: "-", options: .regularExpression)
+    }
+
+    /// 页面上可能有好几个时间（例如乘车时间），优先用付款时间。
+    func paidDate(_ lines: [OCRLine]) -> Date? {
+        let labels = ["支付时间", "付款时间", "交易时间", "转账时间", "收款时间", "创建时间"]
+        for label in labels {
+            guard let l = lines.first(where: { Self.normalize($0.text).hasPrefix(label) }) else { continue }
+            let row = lines.filter { abs($0.y - l.y) < 0.012 }.map { Self.normalize($0.text) }.joined(separator: " ")
+            if let d = date(in: row) { return d }
+        }
+        return date(in: lines.map { Self.normalize($0.text) }.joined(separator: "\n"))
+    }
+
     static func looksLikeDate(_ t: String) -> Bool {
         t.range(of: #"\d{4}[-/.年]\s?\d{1,2}[-/.月]\s?\d{1,2}|\d{1,2}:\d{2}"#, options: .regularExpression) != nil
     }
@@ -179,7 +205,7 @@ public struct ReceiptParser {
         if let l = above.last(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
 
         for label in Self.merchantLabels {
-            for l in lines where l.text.hasPrefix(label) {
+            for l in lines where Self.normalize(l.text).hasPrefix(label) {
                 let rest = String(l.text.dropFirst(label.count)).trimmingCharacters(in: CharacterSet(charactersIn: " :："))
                 if Self.isName(rest) { return Self.clean(rest) }
                 if rest.isEmpty,
@@ -197,9 +223,10 @@ public struct ReceiptParser {
     static func isName(_ t: String) -> Bool {
         let s = t.trimmingCharacters(in: .whitespaces)
         guard s.count >= 2, s.contains(where: { $0.isLetter }), !looksLikeDate(s) else { return false }
-        if genericWords.contains(s) || merchantLabels.contains(s) { return false }
-        if (badContext + goodContext + notDoneWords).contains(where: { s.contains($0) }) { return false }
-        return !["付款方式", "支付方式", "支付时间", "付款时间", "创建时间", "交易时间", "当前状态", "状态", "Status"].contains(where: { s.hasPrefix($0) })
+        let n = normalize(s)
+        if genericWords.contains(n) || merchantLabels.contains(n) { return false }
+        if (badContext + goodContext + notDoneWords).contains(where: { n.contains($0) }) { return false }
+        return !["付款方式", "支付方式", "支付时间", "付款时间", "创建时间", "交易时间", "当前状态", "状态", "Status"].contains(where: { n.hasPrefix($0) })
     }
 
     static func clean(_ t: String) -> String {
@@ -225,7 +252,7 @@ public enum CategoryGuesser {
     public static func guess(merchant: String, kind: EntryKind, learned: [String: String]) -> String {
         if let l = learned[merchant], !merchant.isEmpty { return l }
         if kind == .income { return merchant.contains("工资") ? "salary" : "refund" }
-        let m = merchant.lowercased()
+        let m = ReceiptParser.normalize(merchant).lowercased()
         for (id, words) in rules where words.contains(where: { m.contains($0) }) { return id }
         return "other"
     }

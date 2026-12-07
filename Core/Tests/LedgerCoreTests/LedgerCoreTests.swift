@@ -73,6 +73,12 @@ final class LedgerCoreTests: XCTestCase {
         XCTAssertFalse(pending.isConfident)
         let noCurrency = parser.parse([OCRLine("-88.00", y: 0.2, height: 0.05)])
         XCTAssertFalse(noCurrency.isConfident)
+        XCTAssertTrue(noCurrency.currencyUnknown)
+        XCTAssertFalse(noCurrency.amountUnsure)
+        XCTAssertTrue(list.amountUnsure)
+        let unpaid = parser.parse([OCRLine("¥88.00", y: 0.2, height: 0.05), OCRLine("等待付款", y: 0.3), OCRLine("餘額 ¥100.00", y: 0.5)])
+        XCTAssertEqual(unpaid.amountMinor, 8800)
+        XCTAssertEqual(ReceiptParser.normalize("賬單管理 帳單 商戶全稱 支付獎勵"), "账单管理 账单 商户全称 支付奖励")
     }
 
     func testIncomeAndDollar() {

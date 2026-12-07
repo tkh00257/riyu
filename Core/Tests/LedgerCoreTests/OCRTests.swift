@@ -89,6 +89,37 @@ final class OCRTests: XCTestCase {
                   123450, .CNY, "绿叶便利店")
     }
 
+    /// 繁体界面的支付宝：没有货币符号、银行卡付款、页面上有两个时间。
+    func testAlipayTraditional() throws {
+        let items = bar + [
+            T("賬單詳情", 0, 200, 42, centered: true), T("全部賬單", 960, 200, 42), T("聯繫商家", 980, 425, 36),
+            T("晨星打车", 0, 525, 44, centered: true), T("-19.54", 0, 610, 96, centered: true),
+            T("自動扣款成功", 0, 742, 44, centered: true),
+            T("管理免密支付", 75, 880, 40), T("晨星打车免密支付", 366, 880, 40),
+            T("乘車時間", 75, 1016, 40), T("2026-12-08 07:03:50", 366, 1016, 40),
+            T("付款方式", 75, 1116, 40), T("某某銀行儲蓄卡(0000)", 366, 1116, 40),
+            T("商品說明", 75, 1296, 40), T("晨星打车订单", 366, 1296, 40),
+            T("支付時間", 75, 1494, 40), T("2026–12–08 07:25:27", 366, 1494, 40),
+            T("支付獎勵", 75, 1594, 40), T("立即领取10积分", 432, 1604, 40),
+            T("賬單管理", 75, 2126, 46), T("賬單分類", 75, 2256, 40), T("交通出行", 900, 2256, 40)]
+        try check("支付宝繁体", items, 1954, .CNY, "晨星打车")
+        let r = try parse("支付宝繁体", items)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        XCTAssertEqual(r.date, cal.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 7, minute: 25, second: 27)))
+        XCTAssertEqual(CategoryGuesser.guess(merchant: r.merchant, kind: r.kind, learned: [:]), "taxi")
+    }
+
+    func testWeChatTraditional() throws {
+        try check("微信繁体", bar + [
+            T("帳單詳情", 0, 170, 50, centered: true), T("山城小面馆", 0, 480, 50, centered: true),
+            T("-25.00", 0, 570, 120, centered: true),
+            T("目前狀態", 60, 850, 42), T("支付成功", 340, 850, 42),
+            T("支付時間", 60, 940, 42), T("2026年12月7日 18:32:10", 340, 940, 42),
+            T("商戶全稱", 60, 1030, 42), T("某某餐饮店", 340, 1030, 42),
+            T("交易單號", 60, 1120, 42), T("4200002912202612071234567890", 340, 1120, 38)], 2500, .CNY, "山城小面馆")
+    }
+
     func testApplePayHongKong() throws {
         try check("ApplePay港币", bar + [
             T("HK$63.00", 0, 330, 130, centered: true), T("Harbour Noodle", 0, 500, 50, centered: true),
