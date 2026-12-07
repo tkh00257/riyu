@@ -5,7 +5,7 @@ iPhone 记账 App。付款后敲两下手机背面，自动识别截图记账；
 
 ## 打包
 
-推到 `main` 分支，或在 GitHub 的 Actions 页点“打包 iOS › Run workflow”。完成后在那次运行的页面底部下载 `Riyu-ipa`，解压得到 `Riyu.ipa`。
+推到 `main` 分支，或在 GitHub 的 Actions 页点“打包 iOS › Run workflow”。约 10–15 分钟后，最新的 `Riyu.ipa` 和界面截图会出现在 `builds` 分支。一直排不上队就换一种机型再跑。
 
 ## 装到 iPhone（Windows，免费签名）
 
