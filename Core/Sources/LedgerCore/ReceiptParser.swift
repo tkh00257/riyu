@@ -1,0 +1,232 @@
+import Foundation
+
+/// 一行识别出的文字。坐标都是 0–1，y 从上往下。
+public struct OCRLine: Equatable, Sendable {
+    public var text: String
+    public var x: Double
+    public var y: Double
+    public var height: Double
+    public init(_ text: String, x: Double = 0, y: Double, height: Double = 0.02) {
+        self.text = text
+        self.x = x
+        self.y = y
+        self.height = height
+    }
+}
+
+public struct ParsedReceipt: Equatable, Sendable {
+    public var kind: EntryKind
+    public var amountMinor: Int?
+    public var currency: Currency
+    public var merchant: String
+    public var date: Date?
+    /// 空 = 认得清，可以直接记。
+    public var problems: [String]
+    public var isConfident: Bool { amountMinor != nil && problems.isEmpty }
+}
+
+public struct ReceiptParser {
+    public var mainCurrency: Currency
+    public var dollarMeans: Currency
+    public var calendar: Calendar
+
+    public init(mainCurrency: Currency, dollarMeans: Currency, calendar: Calendar) {
+        self.mainCurrency = mainCurrency
+        self.dollarMeans = dollarMeans
+        self.calendar = calendar
+    }
+
+    struct Candidate {
+        var minor: Int
+        var sign: Int
+        var currency: Currency?
+        var line: OCRLine
+        var score: Double
+    }
+
+    static let amountPattern = #"(?<![\d.:])([+\-−–—]?)\s*(HK\$|HKD|US\$|USD|RMB|CNY|EUR|GBP|JPY|[¥￥$€£])?\s*([+\-−–—]?)\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?(?![\d:.])\s*(元|港币|港幣|港元|人民币|美元|HKD|CNY|RMB|USD)?"#
+    static let badContext = ["优惠", "優惠", "立减", "原价", "原價", "余额", "餘額", "抵扣", "手续费", "手續費", "积分", "積分", "折扣", "节省", "奖励", "限额", "红包", "Balance", "Discount"]
+    static let goodContext = ["实付", "實付", "支付金额", "付款金额", "付款金額", "交易金额", "交易金額", "合计", "合計", "总计", "總計", "Total", "Amount"]
+    static let incomeWords = ["收款成功", "已收款", "已存入", "退款成功", "已退款", "转入成功", "入账", "入賬", "Received", "Refunded"]
+    static let notDoneWords = ["支付失败", "付款失败", "交易失败", "交易关闭", "待支付", "待付款", "等待付款", "已全额退款", "确认付款", "立即付款", "Declined", "Pending"]
+    static let cnyPageWords = ["微信支付", "零钱", "商户单号", "交易单号", "转账单号", "收单机构", "花呗", "余额宝", "支付宝", "商家订单号", "账单管理"]
+    static let hkPageWords = ["AlipayHK", "WeChat Pay HK", "八达通", "八達通", "Octopus", "PayMe", "轉數快", "转数快"]
+    static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝"]
+    static let merchantLabels = ["商户全称", "商戶全稱", "收款方全称", "收款方", "收款人", "商户名称", "商户", "商戶", "交易对象", "对方账户", "商品说明", "商品", "Merchant"]
+
+    public func parse(_ lines: [OCRLine]) -> ParsedReceipt {
+        let sorted = lines.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
+        let all = sorted.map(\.text).joined(separator: "\n")
+        var problems: [String] = []
+
+        let cands = candidates(sorted).sorted { $0.score > $1.score }
+        guard let best = cands.first else {
+            return ParsedReceipt(kind: .expense, amountMinor: nil, currency: mainCurrency, merchant: "",
+                                 date: date(in: all), problems: ["没找到金额"])
+        }
+        if best.score < 3 { problems.append("金额不太确定") }
+        if let rival = cands.first(where: { $0.minor != best.minor }), best.score - rival.score < 2 {
+            problems.append("页面上有好几个金额")
+        }
+        if best.minor == 0 { problems.append("金额是 0") }
+        if Self.notDoneWords.contains(where: { all.contains($0) }) { problems.append("这笔可能没付成功或已退款") }
+
+        let currency: Currency
+        if let c = best.currency {
+            currency = c
+        } else if Self.hkPageWords.contains(where: { all.contains($0) }) {
+            currency = .HKD
+        } else if Self.cnyPageWords.contains(where: { all.contains($0) }) {
+            currency = .CNY
+        } else {
+            currency = mainCurrency
+            problems.append("没认出币种")
+        }
+
+        let kind: EntryKind
+        if best.sign > 0 {
+            kind = .income
+        } else if best.sign < 0 {
+            kind = .expense
+        } else {
+            kind = Self.incomeWords.contains(where: { all.contains($0) }) ? .income : .expense
+        }
+        return ParsedReceipt(kind: kind, amountMinor: best.minor, currency: currency,
+                             merchant: merchant(sorted, amount: best.line), date: date(in: all), problems: problems)
+    }
+
+    func candidates(_ lines: [OCRLine]) -> [Candidate] {
+        guard let re = try? NSRegularExpression(pattern: Self.amountPattern) else { return [] }
+        let tallest = max(lines.map(\.height).max() ?? 0.02, 0.0001)
+        var out: [Candidate] = []
+        for line in lines {
+            let text = line.text
+            if Self.looksLikeDate(text) { continue }
+            let ns = text as NSString
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                func g(_ i: Int) -> String {
+                    let r = m.range(at: i)
+                    return r.location == NSNotFound ? "" : ns.substring(with: r)
+                }
+                let signText = g(1).isEmpty ? g(3) : g(1)
+                let currency = currencyFrom(prefix: g(2), suffix: g(6))
+                let hasCents = !g(5).isEmpty
+                // 没有小数、也没有币种的数字多半是单号、日期或数量。
+                guard hasCents || currency != nil else { continue }
+                guard let minor = Money.parseMinor(g(4) + g(5)) else { continue }
+
+                var score = 3 * line.height / tallest
+                if !signText.isEmpty { score += 1.5 }
+                if currency != nil { score += 1 }
+                if hasCents { score += 0.5 }
+                let matched = ns.substring(with: m.range).trimmingCharacters(in: .whitespaces)
+                if matched.count == text.trimmingCharacters(in: .whitespaces).count { score += 0.5 }
+                let row = lines.filter { abs($0.y - line.y) < 0.012 }.map(\.text).joined(separator: " ")
+                if Self.badContext.contains(where: { row.contains($0) }) { score -= 4 }
+                if Self.goodContext.contains(where: { row.contains($0) }) { score += 1.5 }
+                let sign = signText.isEmpty ? 0 : (signText == "+" ? 1 : -1)
+                out.append(Candidate(minor: minor, sign: sign, currency: currency, line: line, score: score))
+            }
+        }
+        return out
+    }
+
+    func currencyFrom(prefix: String, suffix: String) -> Currency? {
+        switch prefix {
+        case "HK$", "HKD": return .HKD
+        case "US$", "USD": return .USD
+        case "¥", "￥", "RMB", "CNY": return .CNY
+        case "€", "EUR": return .EUR
+        case "£", "GBP": return .GBP
+        case "JPY": return .JPY
+        case "$":
+            if suffix == "HKD" { return .HKD }
+            if suffix == "USD" { return .USD }
+            return dollarMeans
+        default: break
+        }
+        switch suffix {
+        case "港币", "港幣", "港元", "HKD": return .HKD
+        case "元", "人民币", "CNY", "RMB": return .CNY
+        case "美元", "USD": return .USD
+        default: return nil
+        }
+    }
+
+    static func looksLikeDate(_ t: String) -> Bool {
+        t.range(of: #"\d{4}[-/.年]\s?\d{1,2}[-/.月]\s?\d{1,2}|\d{1,2}:\d{2}"#, options: .regularExpression) != nil
+    }
+
+    func date(in text: String) -> Date? {
+        let p = #"(20\d{2})[-/.年]\s?(\d{1,2})[-/.月]\s?(\d{1,2})日?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?"#
+        guard let re = try? NSRegularExpression(pattern: p) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        func n(_ i: Int) -> Int? {
+            let r = m.range(at: i)
+            return r.location == NSNotFound ? nil : Int(ns.substring(with: r))
+        }
+        guard let mo = n(2), let d = n(3), let h = n(4), let mi = n(5),
+              (1...12).contains(mo), (1...31).contains(d), h < 24, mi < 60 else { return nil }
+        var c = DateComponents()
+        c.year = n(1); c.month = mo; c.day = d; c.hour = h; c.minute = mi; c.second = n(6) ?? 0
+        return calendar.date(from: c)
+    }
+
+    func merchant(_ lines: [OCRLine], amount: OCRLine) -> String {
+        // 微信、支付宝账单详情：商家名就在大号金额上方。
+        let above = lines.filter { $0.y < amount.y - 0.005 && $0.y > 0.06 && amount.y - $0.y < 0.12 }
+        if let l = above.last(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
+
+        for label in Self.merchantLabels {
+            for l in lines where l.text.hasPrefix(label) {
+                let rest = String(l.text.dropFirst(label.count)).trimmingCharacters(in: CharacterSet(charactersIn: " :："))
+                if Self.isName(rest) { return Self.clean(rest) }
+                if rest.isEmpty,
+                   let v = lines.first(where: { $0.x > l.x && abs($0.y - l.y) < 0.012 && Self.isName($0.text) }) {
+                    return Self.clean(v.text)
+                }
+            }
+        }
+        // Apple Pay 交易详情：商家名在金额下方。
+        let below = lines.filter { $0.y > amount.y + 0.005 && $0.y - amount.y < 0.1 }
+        if let l = below.first(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
+        return ""
+    }
+
+    static func isName(_ t: String) -> Bool {
+        let s = t.trimmingCharacters(in: .whitespaces)
+        guard s.count >= 2, s.contains(where: { $0.isLetter }), !looksLikeDate(s) else { return false }
+        if genericWords.contains(s) || merchantLabels.contains(s) { return false }
+        if (badContext + goodContext + notDoneWords).contains(where: { s.contains($0) }) { return false }
+        return !["付款方式", "支付方式", "支付时间", "付款时间", "创建时间", "交易时间", "当前状态", "状态", "Status"].contains(where: { s.hasPrefix($0) })
+    }
+
+    static func clean(_ t: String) -> String {
+        String(t.trimmingCharacters(in: CharacterSet(charactersIn: " >〉›")).prefix(40))
+    }
+}
+
+public enum CategoryGuesser {
+    static let rules: [(String, [String])] = [
+        ("coffee", ["咖啡", "coffee", "starbucks", "星巴克", "瑞幸", "luckin", "奶茶", "喜茶", "蜜雪", "便利店", "7-eleven", "全家", "ok便利"]),
+        ("taxi", ["滴滴", "uber", "打车", "的士", "出租", "高德打车"]),
+        ("commute", ["地铁", "地鐵", "港铁", "港鐵", "mtr", "巴士", "公交", "深圳通", "八达通", "octopus", "跨境"]),
+        ("subscription", ["话费", "移动", "联通", "电信", "apple.com/bill", "netflix", "spotify", "claude", "openai", "订阅"]),
+        ("travel", ["机票", "酒店", "携程", "ctrip", "trip.com", "航空", "airbnb", "12306", "铁路"]),
+        ("pet", ["宠物", "猫", "pet"]),
+        ("health", ["药", "医院", "诊所", "health", "pharmacy", "万宁", "屈臣氏"]),
+        ("home", ["房租", "物业", "水费", "电费", "燃气", "管理费"]),
+        ("fun", ["影院", "电影", "cinema", "steam", "ktv", "游戏"]),
+        ("food", ["餐", "饭", "面", "粉", "食", "外卖", "美团", "饿了么", "麦当劳", "mcdonald", "肯德基", "kfc", "茶餐厅", "restaurant", "foodpanda", "keeta", "火锅", "烧"]),
+        ("shopping", ["淘宝", "天猫", "京东", "拼多多", "超市", "百佳", "惠康", "山姆", "盒马", "uniqlo", "优衣库", "amazon"])
+    ]
+
+    public static func guess(merchant: String, kind: EntryKind, learned: [String: String]) -> String {
+        if let l = learned[merchant], !merchant.isEmpty { return l }
+        if kind == .income { return merchant.contains("工资") ? "salary" : "refund" }
+        let m = merchant.lowercased()
+        for (id, words) in rules where words.contains(where: { m.contains($0) }) { return id }
+        return "other"
+    }
+}

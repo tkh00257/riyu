@@ -1,0 +1,57 @@
+name: 打包 iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核心逻辑测试
+        run: swift test --package-path Core
+      - name: 生成工程
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: 编译真机版
+        run: |
+          set -o pipefail
+          xcodebuild -project Riyu.xcodeproj -scheme Riyu -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -n 150
+      - name: 做成 IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/Riyu.app out/Payload/
+          cd out && zip -qry Riyu.ipa Payload && rm -rf Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Riyu-ipa
+          path: out/Riyu.ipa
+          if-no-files-found: error
+      - name: 模拟器截图
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          xcodebuild -project Riyu.xcodeproj -scheme Riyu -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO build | tail -n 20
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;print(next(d['udid'] for r,v in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in v if d['name'].startswith('iPhone')))")
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID"
+          xcrun simctl install "$ID" build-sim/Build/Products/Debug-iphonesimulator/Riyu.app
+          mkdir -p shots
+          for t in 0 1 2 3; do
+            xcrun simctl launch --terminate-running-process "$ID" app.riyu.ledger -demo -tab $t
+            sleep 6
+            xcrun simctl io "$ID" screenshot "shots/tab$t.png"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore

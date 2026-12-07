@@ -1,0 +1,9 @@
+build/
+build-sim/
+out/
+shots/
+*.xcodeproj
+.build/
+.DS_Store
+*.ipa
+日余备份*.json

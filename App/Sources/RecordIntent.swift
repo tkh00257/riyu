@@ -1,0 +1,82 @@
+import AppIntents
+import Foundation
+import LedgerCore
+
+enum KindOption: String, AppEnum {
+    case expense, income
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "收支"
+    static var caseDisplayRepresentations: [KindOption: DisplayRepresentation] = [.expense: "支出", .income: "收入"]
+}
+
+enum CurrencyOption: String, AppEnum {
+    case HKD, CNY, USD, EUR, GBP, JPY
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "币种"
+    static var caseDisplayRepresentations: [CurrencyOption: DisplayRepresentation] = [
+        .HKD: "港币", .CNY: "人民币", .USD: "美元", .EUR: "欧元", .GBP: "英镑", .JPY: "日元"
+    ]
+}
+
+/// 快捷指令里的动作：截屏 → 识别截图记账。认得清就直接记，认不清才问。
+struct RecordScreenshotIntent: AppIntent {
+    static var title: LocalizedStringResource = "识别截图记账"
+    static var description = IntentDescription("从付款页截图里认出金额、商家和币种并记下。认不清时才会问你。")
+    static var openAppWhenRun = false
+
+    @Parameter(title: "截图", supportedTypeIdentifiers: ["public.image"])
+    var image: IntentFile
+
+    @Parameter(title: "金额")
+    var amount: Double?
+
+    @Parameter(title: "币种")
+    var currency: CurrencyOption?
+
+    @Parameter(title: "收支")
+    var kind: KindOption?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("识别\(\.$image)并记账")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let store = Store.shared
+        var receipt = store.parser.parse(try await OCR.lines(from: image.data))
+
+        if !receipt.isConfident {
+            let why = receipt.problems.joined(separator: "，")
+            let guess = receipt.amountMinor.map { "，看到的是 \(Money.plain($0))" } ?? ""
+            amount = try await $amount.requestValue(IntentDialog(stringLiteral: "\(why)\(guess)。这笔是多少钱？"))
+            guard let v = amount, v > 0, v < 100_000_000 else { throw RecordError.badAmount }
+            currency = try await $currency.requestValue(IntentDialog(stringLiteral: "哪种货币？"))
+            kind = try await $kind.requestValue(IntentDialog(stringLiteral: "支出还是收入？"))
+            receipt.amountMinor = Int((v * 100).rounded())
+            if let c = currency.flatMap({ Currency(rawValue: $0.rawValue) }) { receipt.currency = c }
+            if let k = kind.flatMap({ EntryKind(rawValue: $0.rawValue) }) { receipt.kind = k }
+        }
+
+        let entry = store.entry(from: receipt)
+        let shown = Money.format(entry.amountMinor, entry.currency)
+        if Duplicates.find(entry, in: store.data.entries) != nil {
+            try await requestConfirmation(
+                result: .result(dialog: IntentDialog(stringLiteral: "刚记过一笔 \(shown)，还要再记一次吗？")))
+        }
+        guard store.add(entry) else { throw RecordError.notSaved }
+
+        let name = entry.merchant.isEmpty ? store.category(entry.categoryID).name : entry.merchant
+        let verb = entry.kind == .income ? "收入" : "支出"
+        let b = BudgetEngine.today(store.data, now: Date(), calendar: store.calendar)
+        let left = b.isConfigured ? "，今天还能花 \(Money.format(b.leftMinor, store.data.settings.mainCurrency, cents: false))" : ""
+        return .result(value: "已记\(verb) \(shown) · \(name)\(left)")
+    }
+}
+
+enum RecordError: Error, CustomLocalizedStringResourceConvertible {
+    case badAmount, notSaved
+    var localizedStringResource: LocalizedStringResource {
+        switch self {
+        case .badAmount: return "金额不对，这笔没有记"
+        case .notSaved: return "没保存成功，请打开日余看看原因"
+        }
+    }
+}
