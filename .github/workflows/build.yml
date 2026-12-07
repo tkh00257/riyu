@@ -50,14 +50,36 @@ jobs:
           xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID"
           xcrun simctl install "$ID" build-sim/Build/Products/Debug-iphonesimulator/Riyu.app
           mkdir -p shots
-          for t in 0 1 2 3; do
-            xcrun simctl launch --terminate-running-process "$ID" app.riyu.ledger -demo -tab $t
-            sleep 6
-            xcrun simctl io "$ID" screenshot "shots/tab$t.png"
-          done
+          shot() { sleep 6; xcrun simctl io "$ID" screenshot "shots/$1.png"; }
+          run() { xcrun simctl launch --terminate-running-process "$ID" app.riyu.ledger "$@"; }
+          for t in 0 1 2 3; do run -demo -tab $t; shot "tab$t"; done
+          xcrun simctl ui "$ID" appearance dark
+          run -demo -tab 0; shot dark
+          xcrun simctl ui "$ID" appearance light
+          run -tab 0; shot empty
+          run -tab 2; shot empty-plan
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screenshots
           path: shots
           if-no-files-found: ignore
+  publish:
+    # 把安装包和截图放到 builds 分支，只保留最新一份。
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+      - name: 更新 builds 分支
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          git init -qb builds
+          git add -A
+          git -c user.name=build -c user.email=build@localhost commit -qm "构建 ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" builds
