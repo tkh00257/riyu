@@ -34,6 +34,7 @@ extension ReceiptParser {
         let texts = sorted.map { Self.normalize($0.text) }
         let all = texts.joined(separator: "\n")
         let amounts = candidates(sorted).filter { $0.line.x > 0.45 && !$0.isBad && $0.minor > 0 }.sorted { $0.line.y < $1.line.y }
+        if let feed = parseFeed(sorted, now: now) { return feed }
         guard !amounts.isEmpty else { return nil }
 
         let isOctopus = ["八达通", "Octopus"].contains { all.contains($0) }
@@ -89,14 +90,74 @@ extension ReceiptParser {
                           channel: isOctopus ? "octopus" : nil)
     }
 
+    /// 微信支付的消息页：一张张卡片，时间在卡片上方的正中间。
+    func parseFeed(_ sorted: [OCRLine], now: Date) -> ParsedList? {
+        let titles = sorted.filter { $0.y < 0.12 }
+            .map { Self.normalize($0.text).replacingOccurrences(of: " ", with: "").lowercased() }
+        guard titles.contains(where: { t in ["微信支付", "weixinpay", "wechatpay"].contains { t.contains($0) } }) else { return nil }
+        let isHK = titles.contains { $0.contains("payhk") || $0.contains("香港") }
+        let stamps = sorted.compactMap { l -> (y: Double, date: Date)? in
+            guard l.y > 0.1, l.x > 0.25, let d = stamp(l.text, now: now) else { return nil }
+            return (l.y, d)
+        }
+        guard !stamps.isEmpty else { return nil }
+        let heights = sorted.map(\.height).sorted()
+        let usual = heights[heights.count / 2]
+        let amounts = candidates(sorted).filter { c in
+            guard c.line.y > 0.1, !c.isBad, c.minor > 0 else { return false }
+            let row = sorted.filter { abs($0.y - c.line.y) < 0.012 }.map { Self.normalize($0.text) }.joined()
+            return c.line.height > usual * 1.5 || Self.goodContext.contains { row.contains($0) } || row.contains("退款金额")
+        }.sorted { $0.line.y < $1.line.y }
+        guard !amounts.isEmpty else { return nil }
+
+        var rows: [ParsedRow] = []
+        var incomplete = 0
+        for (i, a) in amounts.enumerated() {
+            guard let when = stamps.last(where: { $0.y < a.line.y }) else {
+                incomplete += 1
+                continue
+            }
+            let top = max(when.y, i > 0 ? amounts[i - 1].line.y : 0)
+            let bottom = min(stamps.first { $0.y > a.line.y }?.y ?? 1, i + 1 < amounts.count ? amounts[i + 1].line.y : 1)
+            let above = sorted.filter { $0.y > top + 0.005 && $0.y < a.line.y - 0.005 }
+            let near = (above + sorted.filter { $0.y >= a.line.y - 0.005 && $0.y < min(bottom, a.line.y + 0.05) })
+                .map { Self.normalize($0.text) }.joined(separator: "\n")
+            if Self.notDoneWords.contains(where: { near.contains($0) }) { continue }
+            let income = a.sign > 0 || (Self.incomeWords + ["退款到账", "退款金额", "收款到账", "收款金额"]).contains { near.contains($0) }
+            // 卡片顶上靠左的是商家；“使用零钱支付”在正中间，不是商家。
+            let header = above.last { $0.x < 0.3 && a.line.y - $0.y < 0.2 && Self.isName($0.text) }.map { Self.clean($0.text) }
+            let card = sorted.filter { $0.y > a.line.y && $0.y < bottom }
+            let name = header ?? labelled(card) ?? ""
+            rows.append(ParsedRow(kind: income ? .income : .expense, amountMinor: a.minor,
+                                  currency: a.currency ?? (isHK ? .HKD : .CNY), merchant: name, detail: "",
+                                  date: when.date, dayOnly: false))
+        }
+        guard !rows.isEmpty else { return nil }
+        return ParsedList(rows: rows, transfers: 0, incomplete: incomplete, currencyUnknown: false, channel: Self.feedChannel)
+    }
+
+    static let feedChannel = "wxfeed"
+
+    /// 整行就是一个带钟点的时间，例如“昨天 20:26”“星期一 下午8:26”“12月7日 20:26”。
+    func stamp(_ text: String, now: Date) -> Date? {
+        let t = Self.normalize(text).replacingOccurrences(of: "：", with: ":").trimmingCharacters(in: .whitespaces)
+        let day = #"(?:今天|今日|昨天|昨日|前天|前日|(?:星期|周|礼拜)[日天一二三四五六]|(?:20\d{2}年)?\s?\d{1,2}月\s?\d{1,2}日|\d{1,2}/\d{1,2}/\d{2,4}|Today|Yesterday|(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*)"#
+        let part = #"(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|AM|PM)"#
+        let p = "^(\(day)?[\\s,，]*\(part)?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?\\s*\(part)?)$"
+        guard Self.groups(p, t) != nil, let d = relativeDate(t, now: now), !d.dayOnly else { return nil }
+        return d.date
+    }
+
     /// “昨日”“星期一”“12月7日 18:32”“3小时前”等，换成具体日期。text 要先转成简体。
     func relativeDate(_ text: String, now: Date) -> (date: Date, dayOnly: Bool)? {
-        let t = text.trimmingCharacters(in: .whitespaces)
+        let t = text.replacingOccurrences(of: "：", with: ":").trimmingCharacters(in: .whitespaces)
         guard t.count <= 30 else { return nil }
         if let d = date(in: t) { return (d, false) }
         let today = calendar.startOfDay(for: now)
         let clock = Self.groups(#"(?<!\d)(\d{1,2}):(\d{2})(?!\d)"#, t).flatMap { g -> (Int, Int)? in
-            guard let h = Int(g[0]), let m = Int(g[1]), h < 24, m < 60 else { return nil }
+            guard var h = Int(g[0]), let m = Int(g[1]), h < 24, m < 60 else { return nil }
+            if h < 12, Self.groups("(下午|傍晚|晚上|PM)", t) != nil { h += 12 }
+            if h == 12, Self.groups("(凌晨|AM)", t) != nil { h = 0 }
             return (h, m)
         }
         func on(_ day: Date) -> (date: Date, dayOnly: Bool)? {
@@ -141,14 +202,14 @@ extension ReceiptParser {
         if let g = Self.groups(#"(?:星期|周|礼拜)([日天一二三四五六])"#, t) {
             weekday = ["日": 1, "天": 1, "一": 2, "二": 3, "三": 4, "四": 5, "五": 6, "六": 7][g[0]]
         } else {
-            weekday = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-                .firstIndex { low.hasPrefix($0) }.map { $0 + 1 }
+            weekday = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+                .firstIndex { Self.groups("^(\($0)(?:day|nesday|rsday|urday|sday)?)(?![a-z])", low) != nil }.map { $0 + 1 }
         }
         if let weekday {
             let back = (calendar.component(.weekday, from: now) - weekday + 7) % 7
             return ago(back == 0 ? 7 : back)
         }
-        if clock != nil, Self.groups(#"^(\d{1,2}:\d{2})$"#, t) != nil { return on(today) }
+        if clock != nil, Self.groups(#"^((?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上)?\s*\d{1,2}:\d{2}(?:\s*[AP]M)?)$"#, t) != nil { return on(today) }
         return nil
     }
 
@@ -181,6 +242,6 @@ public enum BatchPlanner {
     static func same(_ a: Entry, _ b: Entry, _ cal: Calendar) -> Bool {
         guard a.kind == b.kind, a.amountMinor == b.amountMinor, a.currency == b.currency else { return false }
         if a.dayOnly == true || b.dayOnly == true { return cal.isDate(a.date, inSameDayAs: b.date) }
-        return abs(a.date.timeIntervalSince(b.date)) <= 180
+        return abs(a.date.timeIntervalSince(b.date)) <= Duplicates.window(a, b)
     }
 }

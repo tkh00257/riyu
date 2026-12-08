@@ -91,10 +91,15 @@ struct RecordScreenshotIntent: AppIntent {
         var notes: [String] = []
         if !seen.isEmpty { notes.append("\(seen.count) 笔记过了") }
         if list.transfers > 0 { notes.append("增值等 \(list.transfers) 笔不算消费") }
-        if list.incomplete > 0 { notes.append("\(list.incomplete) 笔没显示完整，往下滑再敲") }
+        if list.incomplete > 0 { notes.append("\(list.incomplete) 笔没显示完整，滑一下再敲") }
         let tail = notes.isEmpty ? "" : "（\(notes.joined(separator: "，"))）"
         guard !new.isEmpty else { return "没有新的账\(tail)" }
         guard store.addBatch(new) else { throw RecordError.notSaved }
+        if new.count == 1, let e = new.first {
+            let name = e.merchant.isEmpty ? store.category(e.categoryID).name : e.merchant
+            let day = store.calendar.isDateInToday(e.date) ? "" : "（记在 \(Days.key(e.date, store.calendar))）"
+            return "已记\(e.kind == .income ? "收入" : "支出") \(Money.format(e.amountMinor, e.currency)) · \(name)\(day)\(tail)"
+        }
         let spent = new.filter { $0.kind == .expense }.reduce(0) { $0 + store.money($1) }
         return "已记 \(new.count) 笔，支出共 \(Money.format(spent, store.data.settings.mainCurrency))\(tail)"
     }

@@ -58,7 +58,7 @@ public struct ReceiptParser {
     static let notDoneWords = ["支付失败", "付款失败", "交易失败", "交易关闭", "待支付", "待付款", "等待付款", "已全额退款", "确认付款", "立即付款", "Declined", "Pending"]
     static let cnyPageWords = ["账单管理", "账单分类", "商品说明", "商户全称", "免密支付", "微信支付", "零钱", "商户单号", "交易单号", "转账单号", "收单机构", "花呗", "余额宝", "支付宝", "商家订单号"]
     static let hkPageWords = ["AlipayHK", "WeChat Pay HK", "八达通", "八達通", "Octopus", "PayMe", "轉數快", "转数快"]
-    static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝", "联系商家", "自动扣款成功", "已支付"]
+    static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝", "联系商家", "自动扣款成功", "已支付", "微信支付凭证", "支付凭证", "Weixin Pay", "WeChat Pay", "查看我的优惠"]
     static let merchantLabels = ["商户全称", "商戶全稱", "收款方全称", "收款方", "收款人", "商户名称", "商户", "商戶", "交易对象", "对方账户", "商品说明", "商品", "Merchant"]
 
     public func parse(_ lines: [OCRLine], now: Date = Date()) -> ParsedReceipt {
@@ -108,6 +108,12 @@ public struct ReceiptParser {
         var name = merchant(sorted, amount: best.line)
         var when = paidDate(sorted)
         var guessed = false
+        if when == nil {
+            // 没有完整日期，但写了“昨日 18:32”这类的，只有一个就用它。
+            let s = Set(sorted.filter { $0.y > 0.06 && !$0.text.trimmingCharacters(in: .whitespaces).prefix(1).allSatisfy(\.isNumber) || $0.text.contains("月") || $0.text.contains("/") }
+                .compactMap { stamp($0.text, now: now) })
+            if s.count == 1 { when = s.first }
+        }
         if Self.isRide(all) {
             // 打车 App 的行程页：金额上方是地址，不是商家；时间只有几点几分。
             name = Self.rideBrands.first { all.localizedCaseInsensitiveContains($0.0) }?.1 ?? "打车"
@@ -265,6 +271,15 @@ public struct ReceiptParser {
         let above = lines.filter { $0.y < amount.y - 0.005 && $0.y > 0.06 && amount.y - $0.y < 0.12 }
         if let l = above.last(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
 
+        if let l = labelled(lines) { return l }
+        // Apple Pay 交易详情：商家名在金额下方。
+        let below = lines.filter { $0.y > amount.y + 0.005 && $0.y - amount.y < 0.1 }
+        if let l = below.first(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
+        return ""
+    }
+
+    /// “收款方 某某店”这种带说明的商家名。
+    func labelled(_ lines: [OCRLine]) -> String? {
         for label in Self.merchantLabels {
             for l in lines where Self.normalize(l.text).hasPrefix(label) {
                 let rest = String(l.text.dropFirst(label.count)).trimmingCharacters(in: CharacterSet(charactersIn: " :："))
@@ -275,16 +290,14 @@ public struct ReceiptParser {
                 }
             }
         }
-        // Apple Pay 交易详情：商家名在金额下方。
-        let below = lines.filter { $0.y > amount.y + 0.005 && $0.y - amount.y < 0.1 }
-        if let l = below.first(where: { Self.isName($0.text) }) { return Self.clean(l.text) }
-        return ""
+        return nil
     }
 
     static func isName(_ t: String) -> Bool {
-        let s = t.trimmingCharacters(in: .whitespaces)
+        let s = clean(t)
         guard s.count >= 2, s.contains(where: { $0.isLetter }), !looksLikeDate(s) else { return false }
         let n = normalize(s)
+        if groups("^(使用.*(?:支付|付款))$", n) != nil { return false }
         if genericWords.contains(n) || merchantLabels.contains(n) { return false }
         if (badContext + goodContext + notDoneWords).contains(where: { n.contains($0) }) { return false }
         return !["付款方式", "支付方式", "支付时间", "付款时间", "创建时间", "交易时间", "当前状态", "状态", "Status"].contains(where: { n.hasPrefix($0) })

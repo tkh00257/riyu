@@ -115,6 +115,11 @@ public enum RecurringEngine {
 }
 
 public enum Duplicates {
+    /// 微信消息页几分钟内的几笔共用一个时间，放宽到十分钟。
+    static func window(_ a: Entry, _ b: Entry) -> TimeInterval {
+        a.channel == ReceiptParser.feedChannel || b.channel == ReceiptParser.feedChannel ? 600 : 180
+    }
+
     /// 三分钟内、同金额同币种，而且商家相同（或有一边没认出商家）。
     /// 有一边只知道日期时，同一天同金额就算；日期是推算的，就看前后七天。
     public static func find(_ e: Entry, in entries: [Entry], window: TimeInterval = 180,
@@ -124,6 +129,7 @@ public enum Duplicates {
                   o.amountMinor == e.amountMinor, o.currency == e.currency else { return false }
             if dateGuessed { return abs(o.date.timeIntervalSince(e.date)) <= 7 * 86400 }
             if o.dayOnly == true || e.dayOnly == true { return calendar.isDate(o.date, inSameDayAs: e.date) }
+            if o.channel == ReceiptParser.feedChannel { return abs(o.date.timeIntervalSince(e.date)) <= Self.window(o, e) }
             return abs(o.date.timeIntervalSince(e.date)) <= window
                 && (o.merchant.isEmpty || e.merchant.isEmpty || o.merchant == e.merchant)
         }

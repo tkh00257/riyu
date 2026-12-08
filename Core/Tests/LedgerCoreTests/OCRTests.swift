@@ -38,7 +38,7 @@ final class OCRTests: XCTestCase {
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let lines = try OCR.recognize(render(items, dark: dark))
         let r = ReceiptParser(mainCurrency: .HKD, dollarMeans: .HKD, calendar: cal).parse(lines)
-        print("OCRCASE \(name): \(lines.map(\.text)) => \(r.kind) \(r.amountMinor ?? -1) \(r.currency) [\(r.merchant)] \(r.problems)")
+        log("OCRCASE \(name): \(lines.map(\.text)) => \(r.kind) \(r.amountMinor ?? -1) \(r.currency) [\(r.merchant)] \(r.problems)")
         return r
     }
 
@@ -51,6 +51,9 @@ final class OCRTests: XCTestCase {
         XCTAssertEqual(r.merchant, merchant, name)
         XCTAssertTrue(r.isConfident, "\(name) \(r.problems)")
     }
+
+    /// 标准输出在云端会丢，写到标准错误。
+    func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
     let bar = [T("9:41", 130, 55, 48)]
 
@@ -155,7 +158,7 @@ final class OCRTests: XCTestCase {
     func list(_ name: String, _ items: [T], dark: Bool = false) throws -> ParsedList? {
         let lines = try OCR.recognize(render(items, dark: dark))
         let r = ReceiptParser(mainCurrency: .HKD, dollarMeans: .HKD, calendar: cal).parseList(lines, now: now)
-        print("OCRCASE \(name): \(lines.map { "\($0.text)@\(($0.x * 100).rounded() / 100),\(($0.y * 1000).rounded() / 1000)" }) => \(String(describing: r))")
+        log("OCRCASE \(name): \(lines.map { "\($0.text)@\(($0.x * 100).rounded() / 100),\(($0.y * 1000).rounded() / 1000)" }) => \(String(describing: r))")
         return r
     }
 
@@ -199,7 +202,7 @@ final class OCRTests: XCTestCase {
         let lines = try OCR.recognize(render(items))
         let p = ReceiptParser(mainCurrency: .HKD, dollarMeans: .HKD, calendar: cal)
         let r = p.parse(lines, now: now)
-        print("OCRCASE 行程页: \(lines.map(\.text)) => \(r)")
+        log("OCRCASE 行程页: \(lines) => \(r) \(p.candidates(lines))")
         XCTAssertNil(p.parseList(lines, now: now))
         XCTAssertEqual(r.amountMinor, 1954)
         XCTAssertEqual(r.currency, .CNY)
@@ -211,6 +214,42 @@ final class OCRTests: XCTestCase {
 
     func testDetailPagesAreNotLists() throws {
         XCTAssertNil(try list("微信详情不是列表", wechatDetail()))
+    }
+
+    /// 微信支付消息页：上面一张卡片被切掉，中间一笔，下面是无关通知。
+    func testWeChatFeed() throws {
+        let cut = bar + [
+            T("Weixin Pay", 0, 180, 46, centered: true),
+            T("优惠名称", 116, 355, 38), T("WeChat港幣錢包立減", 370, 355, 38),
+            T("优惠价值", 116, 425, 38), T("1.08元立减", 370, 425, 38),
+            T("累计节省", 116, 495, 38), T("使用微信支付累计节省¥3.19", 370, 495, 38),
+            T("查看我的优惠", 116, 660, 38), T("昨天 20:26", 0, 828, 36, centered: true),
+            T("某某游戏厅", 202, 965, 38), T("使用餘額支付", 0, 1175, 38, centered: true),
+            T("¥ 4.90", 0, 1265, 96, centered: true), T("賬單詳情 >", 0, 1435, 36, centered: true),
+            T("昨天 23:59", 0, 1658, 36, centered: true), T("微信支付分", 210, 1795, 40),
+            T("「先享后付」服务启用通知", 116, 1960, 44), T("服务商家", 124, 2080, 38), T("某某充电", 350, 2080, 38),
+            T("付款方式", 124, 2240, 38), T("优先从零钱自动支付", 350, 2240, 38),
+            T("我的賬單", 230, 2380, 38), T("付款服務", 580, 2380, 38), T("優惠", 970, 2380, 38)]
+        let r = try XCTUnwrap(list("微信消息页", cut, dark: true))
+        XCTAssertEqual(r.rows.map(\.amountMinor), [490])
+        XCTAssertEqual(r.rows.map(\.merchant), ["某某游戏厅"])
+        XCTAssertEqual(r.rows.map(\.date), [day(8, 20, 26)])
+        XCTAssertEqual(r.rows.map(\.currency), [.CNY])
+        XCTAssertEqual(r.rows.map(\.kind), [.expense])
+    }
+
+    func testWeChatFeedWithTwoCards() throws {
+        let r = try XCTUnwrap(list("微信消息页两笔", bar + [
+            T("微信支付", 0, 180, 46, centered: true),
+            T("星期一 18:32", 0, 400, 36, centered: true),
+            T("山城小面馆", 202, 520, 38), T("使用零钱支付", 0, 720, 38, centered: true),
+            T("¥25.00", 0, 810, 96, centered: true), T("账单详情", 0, 980, 36, centered: true),
+            T("00:40", 0, 1250, 36, centered: true),
+            T("晨光咖啡", 202, 1370, 38), T("使用零钱支付", 0, 1570, 38, centered: true),
+            T("¥18.80", 0, 1660, 96, centered: true), T("账单详情", 0, 1830, 36, centered: true)]))
+        XCTAssertEqual(r.rows.map(\.amountMinor), [2500, 1880])
+        XCTAssertEqual(r.rows.map(\.merchant), ["山城小面馆", "晨光咖啡"])
+        XCTAssertEqual(r.rows.map(\.date), [day(7, 18, 32), day(9, 0, 40)])
     }
 }
 #endif

@@ -191,6 +191,13 @@ final class LedgerCoreTests: XCTestCase {
         XCTAssertEqual(d("5/12/2026"), day(2026, 12, 5))
         XCTAssertEqual(d("3小时前"), now.addingTimeInterval(-10800))
         XCTAssertNil(d("巴士"))
+        XCTAssertEqual(d("昨天 晚上8:26"), day(2026, 12, 8, 20, 26))
+        XCTAssertEqual(d("Yesterday 8:26 PM"), day(2026, 12, 8, 20, 26))
+        XCTAssertEqual(d("Mon 20:26"), day(2026, 12, 7, 20, 26))
+        XCTAssertNil(d("Monster Cafe"))
+        XCTAssertEqual(parser.stamp("昨天20:26", now: now), day(2026, 12, 8, 20, 26))
+        XCTAssertNil(parser.stamp("每周一会员日 20:26", now: now))
+        XCTAssertNil(parser.stamp("昨天", now: now))
         XCTAssertNil(d("周大福"))
     }
 

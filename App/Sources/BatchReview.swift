@@ -60,7 +60,7 @@ struct BatchReview: View {
     private var footer: String {
         var s: [String] = []
         if draft.list.transfers > 0 { s.append("增值、提现等 \(draft.list.transfers) 笔不算收支，没有列出。") }
-        if draft.list.incomplete > 0 { s.append("\(draft.list.incomplete) 笔没显示完整，往下滑再截一张。") }
+        if draft.list.incomplete > 0 { s.append("\(draft.list.incomplete) 笔没显示完整，滑一下再截一张。") }
         return s.joined(separator: "\n")
     }
 
