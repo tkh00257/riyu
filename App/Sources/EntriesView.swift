@@ -112,6 +112,7 @@ struct EntriesView: View {
     @State private var anchor = Date()
     @State private var editing: EntryDraft?
     @State private var search = ""
+    @State private var askUndo = false
 
     private struct DayGroup: Identifiable {
         let id: Date
@@ -126,6 +127,7 @@ struct EntriesView: View {
         let spent = inPeriod.filter { $0.kind == .expense }.reduce(0) { $0 + store.money($1) }
         let earned = inPeriod.filter { $0.kind == .income }.reduce(0) { $0 + store.money($1) }
         let groups = dayGroups(inPeriod.filter(matches))
+        let undoable = store.lastBatch
         return NavigationStack {
             List {
                 Section {
@@ -142,6 +144,11 @@ struct EntriesView: View {
                     LabeledContent("支出", value: Money.format(spent, main))
                     LabeledContent("收入", value: Money.format(earned, main))
                     LabeledContent("结余", value: Money.format(earned - spent, main))
+                }
+                if !undoable.isEmpty {
+                    Section {
+                        Button("撤销刚才一次记的 \(undoable.count) 笔", role: .destructive) { askUndo = true }
+                    }
                 }
                 if search.isEmpty && spent > 0 {
                     Section("支出去向") {
@@ -171,6 +178,12 @@ struct EntriesView: View {
                 Button { editing = .blank(store) } label: { Label("手动记一笔", systemImage: "plus") }
             }
             .sheet(item: $editing) { EntryEditor(draft: $0) }
+            .alert("撤销这一批？", isPresented: $askUndo) {
+                Button("撤销", role: .destructive) { store.delete(Set(store.lastBatch.map(\.id))) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会删掉上一次从交易列表记下的账，其他账不受影响。")
+            }
         }
     }
 

@@ -142,5 +142,75 @@ final class OCRTests: XCTestCase {
             T("晨光咖啡", 200, 700, 46), T("-18.80", 950, 700, 46), T("12月7日 09:10", 200, 770, 36)])
         XCTAssertFalse(r.isConfident)
     }
+
+    var cal: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return c
+    }
+    /// 2026-12-09 01:12，星期三
+    var now: Date { cal.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 1, minute: 12))! }
+    func day(_ d: Int, _ h: Int = 12, _ m: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h, minute: m))! }
+
+    func list(_ name: String, _ items: [T], dark: Bool = false) throws -> ParsedList? {
+        let lines = try OCR.recognize(render(items, dark: dark))
+        let r = ReceiptParser(mainCurrency: .HKD, dollarMeans: .HKD, calendar: cal).parseList(lines, now: now)
+        print("OCRCASE \(name): \(lines.map { "\($0.text)@\(($0.x * 100).rounded() / 100),\(($0.y * 1000).rounded() / 1000)" }) => \(String(describing: r))")
+        return r
+    }
+
+    func testOctopusList() throws {
+        let items = bar + [
+            T("八達通 Octopus", 105, 385, 56), T("餘額", 97, 1112, 44), T("HK$93.20", 97, 1170, 78), T("增值", 955, 1140, 46),
+            T("最新交易", 97, 1370, 58),
+            T("九龍尖沙咀", 235, 1508, 46), T("HK$38.00", 852, 1508, 44), T("巴士", 235, 1568, 40), T("昨日", 235, 1616, 40),
+            T("消費", 235, 1736, 46), T("HK$63.00", 852, 1736, 44), T("昨日", 235, 1794, 40),
+            T("增值", 235, 1915, 46), T("+HK$200.00", 800, 1915, 44), T("昨日", 235, 1973, 40),
+            T("广东省深圳市", 235, 2093, 46), T("HK$25.00", 852, 2093, 44), T("巴士", 235, 2152, 40), T("昨日", 235, 2200, 40),
+            T("九龍尖沙咀", 235, 2320, 46), T("HK$38.00", 852, 2320, 44), T("巴士", 235, 2380, 40), T("星期一", 235, 2428, 40)]
+        let r = try XCTUnwrap(list("八达通列表", items, dark: true))
+        XCTAssertEqual(r.rows.map(\.amountMinor), [3800, 6300, 2500, 3800])
+        XCTAssertEqual(r.rows.map(\.merchant), ["巴士 · 九龍尖沙咀", "八达通消费", "巴士 · 广东省深圳市", "巴士 · 九龍尖沙咀"])
+        XCTAssertEqual(r.rows.map(\.date), [day(8), day(8), day(8), day(7)])
+        XCTAssertTrue(r.rows.allSatisfy { $0.dayOnly && $0.currency == .HKD && $0.kind == .expense })
+        XCTAssertEqual(r.transfers, 1)
+        XCTAssertEqual(r.rows.map { CategoryGuesser.guess(merchant: $0.merchant, kind: $0.kind, learned: [:], detail: $0.detail) },
+                       ["commute", "other", "commute", "commute"])
+    }
+
+    func testWeChatList() throws {
+        let r = try XCTUnwrap(list("微信列表", bar + [
+            T("账单", 0, 170, 50, centered: true),
+            T("山城小面馆", 200, 500, 46), T("-25.00", 950, 500, 46), T("12月7日 18:32", 200, 570, 36),
+            T("晨光咖啡", 200, 700, 46), T("-18.80", 950, 700, 46), T("12月7日 09:10", 200, 770, 36)]))
+        XCTAssertEqual(r.rows.map(\.merchant), ["山城小面馆", "晨光咖啡"])
+        XCTAssertEqual(r.rows.map(\.date), [day(7, 18, 32), day(7, 9, 10)])
+        XCTAssertTrue(r.rows.allSatisfy { $0.currency == .CNY && !$0.dayOnly })
+    }
+
+    func testRidePage() throws {
+        let items = bar + [
+            T("厉害极了！本单节省", 44, 712, 42), T("3.15", 388, 696, 68), T("元", 524, 718, 38),
+            T("行程结束 | 全程6.57公里，13分钟", 55, 850, 42),
+            T("07:10", 84, 960, 34), T("某某小区东北侧", 197, 960, 34), T("07:23", 84, 1018, 34), T("某某口岸落客点", 197, 1018, 34),
+            T("19.54", 50, 1140, 92), T("元", 256, 1188, 28), T("优惠3.15元", 294, 1186, 32), T("费用说明", 985, 1186, 34),
+            T("开发票", 132, 1280, 34), T("联系客服", 370, 1280, 34), T("联系司机", 623, 1280, 34),
+            T("活动专区", 55, 1436, 44), T("天天有优惠", 93, 1634, 40)]
+        let lines = try OCR.recognize(render(items))
+        let p = ReceiptParser(mainCurrency: .HKD, dollarMeans: .HKD, calendar: cal)
+        let r = p.parse(lines, now: now)
+        print("OCRCASE 行程页: \(lines.map(\.text)) => \(r)")
+        XCTAssertNil(p.parseList(lines, now: now))
+        XCTAssertEqual(r.amountMinor, 1954)
+        XCTAssertEqual(r.currency, .CNY)
+        XCTAssertEqual(r.merchant, "打车")
+        XCTAssertEqual(r.date, day(8, 7, 23))
+        XCTAssertTrue(r.dateGuessed)
+        XCTAssertTrue(r.isConfident, "\(r.problems)")
+    }
+
+    func testDetailPagesAreNotLists() throws {
+        XCTAssertNil(try list("微信详情不是列表", wechatDetail()))
+    }
 }
 #endif

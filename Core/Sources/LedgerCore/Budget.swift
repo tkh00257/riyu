@@ -116,11 +116,15 @@ public enum RecurringEngine {
 
 public enum Duplicates {
     /// 三分钟内、同金额同币种，而且商家相同（或有一边没认出商家）。
-    public static func find(_ e: Entry, in entries: [Entry], window: TimeInterval = 180) -> Entry? {
+    /// 有一边只知道日期时，同一天同金额就算；日期是推算的，就看前后七天。
+    public static func find(_ e: Entry, in entries: [Entry], window: TimeInterval = 180,
+                            calendar: Calendar = .current, dateGuessed: Bool = false) -> Entry? {
         entries.first { o in
-            o.id != e.id && o.source != .recurring && o.kind == e.kind
-                && o.amountMinor == e.amountMinor && o.currency == e.currency
-                && abs(o.date.timeIntervalSince(e.date)) <= window
+            guard o.id != e.id, o.source != .recurring, o.kind == e.kind,
+                  o.amountMinor == e.amountMinor, o.currency == e.currency else { return false }
+            if dateGuessed { return abs(o.date.timeIntervalSince(e.date)) <= 7 * 86400 }
+            if o.dayOnly == true || e.dayOnly == true { return calendar.isDate(o.date, inSameDayAs: e.date) }
+            return abs(o.date.timeIntervalSince(e.date)) <= window
                 && (o.merchant.isEmpty || e.merchant.isEmpty || o.merchant == e.merchant)
         }
     }

@@ -25,6 +25,8 @@ public struct ParsedReceipt: Equatable, Sendable {
     /// 只有币种没认出来时，只问币种就够了。
     public var amountUnsure = false
     public var currencyUnknown = false
+    /// 页面只有几点几分，日期是推算的。
+    public var dateGuessed = false
     public var isConfident: Bool { amountMinor != nil && problems.isEmpty }
 }
 
@@ -45,6 +47,8 @@ public struct ReceiptParser {
         var currency: Currency?
         var line: OCRLine
         var score: Double
+        /// 优惠、余额、原价这类，不是实付金额。
+        var isBad: Bool
     }
 
     static let amountPattern = #"(?<![\d.:])([+\-−–—]?)\s*(HK\$|HKD|US\$|USD|RMB|CNY|EUR|GBP|JPY|[¥￥$€£])?\s*([+\-−–—]?)\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?(?![\d:.])\s*(元|港币|港幣|港元|人民币|美元|HKD|CNY|RMB|USD)?"#
@@ -57,7 +61,7 @@ public struct ReceiptParser {
     static let genericWords = ["支付成功", "付款成功", "交易成功", "收款成功", "转账成功", "退款成功", "账单", "帳單", "账单详情", "完成", "返回", "全部账单", "当前状态", "详情", "交易详情", "Done", "Paid", "Completed", "Apple Pay", "微信支付", "支付宝", "联系商家", "自动扣款成功", "已支付"]
     static let merchantLabels = ["商户全称", "商戶全稱", "收款方全称", "收款方", "收款人", "商户名称", "商户", "商戶", "交易对象", "对方账户", "商品说明", "商品", "Merchant"]
 
-    public func parse(_ lines: [OCRLine]) -> ParsedReceipt {
+    public func parse(_ lines: [OCRLine], now: Date = Date()) -> ParsedReceipt {
         let sorted = lines.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
         // 关键词一律转成简体再比，繁体界面也能认；商家名保留原样。
         let all = sorted.map { Self.normalize($0.text) }.joined(separator: "\n")
@@ -85,6 +89,8 @@ public struct ReceiptParser {
             currency = .HKD
         } else if Self.cnyPageWords.contains(where: { all.contains($0) }) {
             currency = .CNY
+        } else if let c = onlyCurrency(cands) {
+            currency = c
         } else {
             currency = mainCurrency
             currencyUnknown = true
@@ -99,9 +105,40 @@ public struct ReceiptParser {
         } else {
             kind = Self.incomeWords.contains(where: { all.contains($0) }) ? .income : .expense
         }
+        var name = merchant(sorted, amount: best.line)
+        var when = paidDate(sorted)
+        var guessed = false
+        if Self.isRide(all) {
+            // 打车 App 的行程页：金额上方是地址，不是商家；时间只有几点几分。
+            name = Self.rideBrands.first { all.localizedCaseInsensitiveContains($0.0) }?.1 ?? "打车"
+            if when == nil, let t = lastClock(sorted, now: now) {
+                when = t
+                guessed = true
+            }
+        }
         return ParsedReceipt(kind: kind, amountMinor: best.minor, currency: currency,
-                             merchant: merchant(sorted, amount: best.line), date: paidDate(sorted), problems: problems,
-                             amountUnsure: amountUnsure, currencyUnknown: currencyUnknown)
+                             merchant: name, date: when, problems: problems,
+                             amountUnsure: amountUnsure, currencyUnknown: currencyUnknown, dateGuessed: guessed)
+    }
+
+    static let rideBrands = [("高德", "高德打车"), ("gaode", "高德打车"), ("滴滴", "滴滴出行"), ("uber", "Uber"), ("曹操出行", "曹操出行"), ("t3出行", "T3出行")]
+
+    static func isRide(_ all: String) -> Bool {
+        all.contains("行程结束") || all.contains("行程已结束") || (all.contains("联系司机") && all.contains("公里"))
+    }
+
+    /// 页面上标了币种的金额都是同一种，就用它。
+    func onlyCurrency(_ cands: [Candidate]) -> Currency? {
+        let known = Set(cands.compactMap(\.currency))
+        return known.count == 1 ? known.first : nil
+    }
+
+    /// 最后一个“几点几分”（下车时间），取最近一次已经过去的。
+    func lastClock(_ lines: [OCRLine], now: Date) -> Date? {
+        let g = lines.filter { $0.y > 0.06 }.compactMap { Self.groups(#"^\W*(\d{1,2}):(\d{2})(?!\d)"#, $0.text) }.last
+        guard let g, let h = Int(g[0]), let m = Int(g[1]), h < 24, m < 60,
+              let t = calendar.date(bySettingHour: h, minute: m, second: 0, of: now) else { return nil }
+        return t <= now ? t : calendar.date(byAdding: .day, value: -1, to: t)
     }
 
     func candidates(_ lines: [OCRLine]) -> [Candidate] {
@@ -118,7 +155,17 @@ public struct ReceiptParser {
                     return r.location == NSNotFound ? "" : ns.substring(with: r)
                 }
                 let signText = g(1).isEmpty ? g(3) : g(1)
-                let currency = currencyFrom(prefix: g(2), suffix: g(6))
+                let end = m.range.location + m.range.length
+                let after = Self.normalize(ns.substring(from: end)).trimmingCharacters(in: .whitespaces)
+                // “6.57 公里”“9.5 折”不是钱。
+                if g(6).isEmpty, Self.units.contains(where: { after.lowercased().hasPrefix($0) }) { continue }
+                let rowLines = lines.filter { abs($0.y - line.y) < 0.012 }
+                var currency = currencyFrom(prefix: g(2), suffix: g(6))
+                // “元”字比金额小很多时，会被认成右边单独一段。
+                if currency == nil, after.isEmpty,
+                   let next = rowLines.filter({ $0.x > line.x }).min(by: { $0.x < $1.x }), next.text.hasPrefix("元") {
+                    currency = .CNY
+                }
                 let hasCents = !g(5).isEmpty
                 // 没有小数、也没有币种的数字多半是单号、日期或数量。
                 guard hasCents || currency != nil else { continue }
@@ -130,11 +177,23 @@ public struct ReceiptParser {
                 if hasCents { score += 0.5 }
                 let matched = ns.substring(with: m.range).trimmingCharacters(in: .whitespaces)
                 if matched.count == text.trimmingCharacters(in: .whitespaces).count { score += 0.5 }
-                let row = Self.normalize(lines.filter { abs($0.y - line.y) < 0.012 }.map(\.text).joined(separator: " "))
-                if Self.badContext.contains(where: { row.contains($0) }) { score -= 4 }
+                let row = Self.normalize(rowLines.map(\.text).joined(separator: " "))
+                // 只看紧挨着这个数字的说明，同一行的“优惠 3.15 元”不影响旁边的实付金额。
+                var label = Self.normalize(ns.substring(to: m.range.location))
+                if let cut = label.lastIndex(where: \.isNumber) { label = String(label[label.index(after: cut)...]) }
+                if !label.contains(where: \.isLetter), m.range.location == 0 || !label.contains("元"),
+                   let left = rowLines.filter({ $0.x < line.x }).max(by: { $0.x < $1.x }) {
+                    label += Self.normalize(left.text)
+                }
+                let over = lines.filter { $0.y < line.y - 0.005 && line.y - $0.y < 0.045 && abs($0.x - line.x) < 0.06 }
+                    .map { Self.normalize($0.text) }
+                let isBad = Self.badContext.contains { label.contains($0) }
+                    || ["优惠", "红包", "立减", "积分"].contains { after.hasPrefix($0) }
+                    || over.contains { t in ["余额", "馀额", "Balance"].contains { t.hasPrefix($0) } }
+                if isBad { score -= 4 }
                 if Self.goodContext.contains(where: { row.contains($0) }) { score += 1.5 }
                 let sign = signText.isEmpty ? 0 : (signText == "+" ? 1 : -1)
-                out.append(Candidate(minor: minor, sign: sign, currency: currency, line: line, score: score))
+                out.append(Candidate(minor: minor, sign: sign, currency: currency, line: line, score: score, isBad: isBad))
             }
         }
         return out
@@ -161,6 +220,8 @@ public struct ReceiptParser {
         default: return nil
         }
     }
+
+    static let units = ["公里", "千米", "km", "米", "分钟", "小时", "%", "折", "kg", "公斤", "°", "星"]
 
     static func normalize(_ t: String) -> String {
         let hans = t.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? t
@@ -249,10 +310,12 @@ public enum CategoryGuesser {
         ("shopping", ["淘宝", "天猫", "京东", "拼多多", "超市", "百佳", "惠康", "山姆", "盒马", "uniqlo", "优衣库", "amazon"])
     ]
 
-    public static func guess(merchant: String, kind: EntryKind, learned: [String: String]) -> String {
+    public static func guess(merchant: String, kind: EntryKind, learned: [String: String], detail: String = "") -> String {
         if let l = learned[merchant], !merchant.isEmpty { return l }
         if kind == .income { return merchant.contains("工资") ? "salary" : "refund" }
-        let m = ReceiptParser.normalize(merchant).lowercased()
+        // 八达通在店里付的钱看不出买了什么，别当成车费。
+        if merchant == "八达通消费" { return "other" }
+        let m = ReceiptParser.normalize(merchant + " " + detail).lowercased()
         for (id, words) in rules where words.contains(where: { m.contains($0) }) { return id }
         return "other"
     }

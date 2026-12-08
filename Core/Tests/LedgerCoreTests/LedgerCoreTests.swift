@@ -175,4 +175,57 @@ final class LedgerCoreTests: XCTestCase {
         d.version = 2
         XCTAssertThrowsError(try Backup.decode(Backup.encode(d)))
     }
+
+    // MARK: 交易列表
+    func testRelativeDates() {
+        let now = day(2026, 12, 9, 1, 12)
+        func d(_ t: String) -> Date? { parser.relativeDate(t, now: now)?.date }
+        XCTAssertEqual(d("昨日"), day(2026, 12, 8))
+        XCTAssertEqual(d("昨天 18:32"), day(2026, 12, 8, 18, 32))
+        XCTAssertEqual(d("今日"), now)
+        XCTAssertEqual(d("星期一"), day(2026, 12, 7))
+        XCTAssertEqual(d("星期三"), day(2026, 12, 2))
+        XCTAssertEqual(d("Monday"), day(2026, 12, 7))
+        XCTAssertEqual(d("12-07 18:32"), day(2026, 12, 7, 18, 32))
+        XCTAssertEqual(d("12月30日"), day(2025, 12, 30))
+        XCTAssertEqual(d("5/12/2026"), day(2026, 12, 5))
+        XCTAssertEqual(d("3小时前"), now.addingTimeInterval(-10800))
+        XCTAssertNil(d("巴士"))
+        XCTAssertNil(d("周大福"))
+    }
+
+    func testBalanceIsNotSpending() {
+        let r = parser.parse([OCRLine("餘額", x: 0.08, y: 0.44), OCRLine("HK$93.20", x: 0.08, y: 0.47, height: 0.04)])
+        XCTAssertFalse(r.isConfident)
+    }
+
+    func testBatchSkipsWhatIsAlreadyThere() {
+        func e(_ m: Int, _ d: Int, _ name: String, dayOnly: Bool = true, channel: String? = "octopus") -> Entry {
+            Entry(kind: .expense, amountMinor: m, currency: .HKD, merchant: name, date: day(2026, 12, d), source: .screenshot,
+                  dayOnly: dayOnly ? true : nil, channel: channel)
+        }
+        let shot = [e(3800, 8, "巴士"), e(3800, 8, "巴士"), e(6300, 8, "八达通消费"), e(3800, 7, "巴士")]
+        let first = BatchPlanner.split(shot, existing: [], calendar: cal)
+        XCTAssertEqual(first.new.count, 4)
+        XCTAssertTrue(BatchPlanner.split(shot, existing: first.new, calendar: cal).new.isEmpty)
+        // 改过商家名也认得；只记过一笔时补另一笔；别的渠道同价的不算重复。
+        XCTAssertEqual(BatchPlanner.split(shot, existing: [e(6300, 8, "午饭"), e(3800, 8, "巴士")], calendar: cal).new.count, 2)
+        XCTAssertEqual(BatchPlanner.split([e(6300, 8, "八达通消费")], existing: [e(6300, 8, "别家", channel: "x")], calendar: cal).new.count, 1)
+    }
+
+    func testGuessedDateLooksBackAWeek() {
+        let old = Entry(kind: .expense, amountMinor: 1954, currency: .CNY, merchant: "高德打车", date: day(2026, 12, 8, 7, 25), source: .screenshot)
+        let new = Entry(kind: .expense, amountMinor: 1954, currency: .CNY, merchant: "打车", date: day(2026, 12, 10, 7, 23), source: .screenshot)
+        XCTAssertNil(Duplicates.find(new, in: [old], calendar: cal))
+        XCTAssertNotNil(Duplicates.find(new, in: [old], calendar: cal, dateGuessed: true))
+    }
+
+    func testOldBackupsStillOpen() throws {
+        let old = Entry(kind: .expense, amountMinor: 1, currency: .HKD, date: day(2026, 12, 7), source: .manual)
+        var d = AppData()
+        d.entries = [old]
+        let text = String(decoding: try Backup.encode(d), as: UTF8.self)
+        XCTAssertFalse(text.contains("batchID"))
+        XCTAssertEqual(try Backup.decode(Data(text.utf8)).entries, [old])
+    }
 }

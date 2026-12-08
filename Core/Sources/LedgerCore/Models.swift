@@ -48,11 +48,19 @@ public struct Entry: Identifiable, Codable, Equatable, Sendable {
     /// 记账当天的汇率（1 单位原币 = 多少主货币），旧账不会随汇率变动。
     public var frozenRate: Double?
     public var frozenMain: Currency?
+    /// 以下三项 1.2 新增，旧账目里没有。
+    /// 只知道哪一天，不知道几点。
+    public var dayOnly: Bool?
+    /// 从哪种列表来的，例如 octopus。
+    public var channel: String?
+    /// 同一次批量记下的，方便一起撤销。
+    public var batchID: UUID?
 
     public init(id: UUID = UUID(), kind: EntryKind, amountMinor: Int, currency: Currency,
                 merchant: String = "", categoryID: String = "other", date: Date,
                 source: EntrySource, note: String = "", recurringID: UUID? = nil,
-                frozenRate: Double? = nil, frozenMain: Currency? = nil) {
+                frozenRate: Double? = nil, frozenMain: Currency? = nil,
+                dayOnly: Bool? = nil, channel: String? = nil, batchID: UUID? = nil) {
         self.id = id
         self.kind = kind
         self.amountMinor = amountMinor
@@ -65,6 +73,9 @@ public struct Entry: Identifiable, Codable, Equatable, Sendable {
         self.recurringID = recurringID
         self.frozenRate = frozenRate
         self.frozenMain = frozenMain
+        self.dayOnly = dayOnly
+        self.channel = channel
+        self.batchID = batchID
     }
 }
 

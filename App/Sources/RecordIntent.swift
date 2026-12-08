@@ -41,7 +41,11 @@ struct RecordScreenshotIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let store = Store.shared
-        var receipt = store.parser.parse(try await OCR.lines(from: image.data))
+        let lines = try await OCR.lines(from: image.data)
+        if let list = store.parser.parseList(lines, now: Date()) {
+            return .result(value: try await record(list, store))
+        }
+        var receipt = store.parser.parse(lines)
 
         let why = receipt.problems.joined(separator: "，")
         if receipt.amountUnsure {
@@ -60,9 +64,9 @@ struct RecordScreenshotIntent: AppIntent {
 
         let entry = store.entry(from: receipt)
         let shown = Money.format(entry.amountMinor, entry.currency)
-        if Duplicates.find(entry, in: store.data.entries) != nil {
+        if Duplicates.find(entry, in: store.data.entries, calendar: store.calendar, dateGuessed: receipt.dateGuessed) != nil {
             try await requestConfirmation(
-                result: .result(dialog: IntentDialog(stringLiteral: "刚记过一笔 \(shown)，还要再记一次吗？")))
+                result: .result(dialog: IntentDialog(stringLiteral: "最近记过一笔 \(shown)，还要再记一次吗？")))
         }
         guard store.add(entry) else { throw RecordError.notSaved }
 
@@ -73,6 +77,26 @@ struct RecordScreenshotIntent: AppIntent {
         // 记的是以前的账单时说明日期，免得在“今天”里找不到。
         let day = store.calendar.isDateInToday(entry.date) ? "" : "（记在 \(Days.key(entry.date, store.calendar))）"
         return .result(value: "已记\(verb) \(shown) · \(name)\(day)\(left)")
+    }
+
+    /// 交易列表：新的一次记完，记过的跳过。
+    @MainActor
+    private func record(_ list: ParsedList, _ store: Store) async throws -> String {
+        var chosen: Currency?
+        if list.currencyUnknown {
+            currency = try await $currency.requestValue(IntentDialog(stringLiteral: "这些账是哪种货币？"))
+            chosen = currency.flatMap { Currency(rawValue: $0.rawValue) }
+        }
+        let (new, seen) = store.entries(from: list, currency: chosen)
+        var notes: [String] = []
+        if !seen.isEmpty { notes.append("\(seen.count) 笔记过了") }
+        if list.transfers > 0 { notes.append("增值等 \(list.transfers) 笔不算消费") }
+        if list.incomplete > 0 { notes.append("\(list.incomplete) 笔没显示完整，往下滑再敲") }
+        let tail = notes.isEmpty ? "" : "（\(notes.joined(separator: "，"))）"
+        guard !new.isEmpty else { return "没有新的账\(tail)" }
+        guard store.addBatch(new) else { throw RecordError.notSaved }
+        let spent = new.filter { $0.kind == .expense }.reduce(0) { $0 + store.money($1) }
+        return "已记 \(new.count) 笔，支出共 \(Money.format(spent, store.data.settings.mainCurrency))\(tail)"
     }
 }
 

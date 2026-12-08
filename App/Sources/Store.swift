@@ -116,7 +116,8 @@ final class Store: ObservableObject {
     func replace(_ entry: Entry) -> Bool {
         guard let i = data.entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         let old = data.entries[i]
-        let e = old.currency == entry.currency ? entry : frozen(entry)
+        var e = old.currency == entry.currency ? entry : frozen(entry)
+        if e.date != old.date { e.dayOnly = nil }
         return update {
             $0.entries[i] = e
             if old.categoryID != e.categoryID, !e.merchant.isEmpty { $0.learned[e.merchant] = e.categoryID }
@@ -133,6 +134,37 @@ final class Store: ObservableObject {
         return Entry(kind: r.kind, amountMinor: r.amountMinor ?? 0, currency: r.currency, merchant: r.merchant,
                      categoryID: CategoryGuesser.guess(merchant: r.merchant, kind: r.kind, learned: data.learned),
                      date: date, source: .screenshot)
+    }
+
+    func entries(from list: ParsedList, currency: Currency? = nil) -> (new: [Entry], seen: [Entry]) {
+        let all = list.rows.map { r in
+            Entry(kind: r.kind, amountMinor: r.amountMinor,
+                  currency: list.currencyUnknown ? (currency ?? r.currency) : r.currency, merchant: r.merchant,
+                  categoryID: CategoryGuesser.guess(merchant: r.merchant, kind: r.kind, learned: data.learned, detail: r.detail),
+                  date: r.date, source: .screenshot, dayOnly: r.dayOnly ? true : nil, channel: list.channel)
+        }
+        return BatchPlanner.split(all, existing: data.entries, calendar: calendar)
+    }
+
+    @discardableResult
+    func addBatch(_ entries: [Entry]) -> Bool {
+        let id = UUID()
+        let ready = entries.map { e -> Entry in
+            var e = frozen(e)
+            e.batchID = id
+            return e
+        }
+        guard update({ $0.entries.append(contentsOf: ready) }) else { return false }
+        UserDefaults.standard.set(id.uuidString, forKey: "lastBatch")
+        UserDefaults.standard.set(Date(), forKey: "lastBatchAt")
+        return true
+    }
+
+    /// 一天之内可以把上一次批量记的整批撤销。
+    var lastBatch: [Entry] {
+        guard let s = UserDefaults.standard.string(forKey: "lastBatch"), let id = UUID(uuidString: s),
+              let at = UserDefaults.standard.object(forKey: "lastBatchAt") as? Date, Date().timeIntervalSince(at) < 86400 else { return [] }
+        return data.entries.filter { $0.batchID == id }
     }
 
     func category(_ id: String) -> LedgerCore.Category {

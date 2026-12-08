@@ -8,6 +8,7 @@ struct TodayView: View {
     @State private var photo: PhotosPickerItem?
     @State private var showBudget = false
     @State private var isReading = false
+    @State private var batch: BatchDraft?
 
     var body: some View {
         // 每分钟刷新一次，跨过零点后数字会自动换成新的一天。
@@ -80,6 +81,7 @@ struct TodayView: View {
                 }
             }
             .sheet(item: $editing) { EntryEditor(draft: $0) }
+            .sheet(item: $batch) { BatchReview(draft: $0) }
             .sheet(isPresented: $showBudget) { NavigationStack { BudgetForm(showsDone: true) } }
             .onChange(of: photo) { _, item in
                 guard let item else { return }
@@ -94,7 +96,12 @@ struct TodayView: View {
         defer { isReading = false }
         do {
             guard let raw = try await item.loadTransferable(type: Data.self) else { throw OCR.Failure.badImage }
-            let r = store.parser.parse(try await OCR.lines(from: raw))
+            let lines = try await OCR.lines(from: raw)
+            if let list = store.parser.parseList(lines, now: Date()) {
+                batch = BatchDraft(list: list)
+                return
+            }
+            let r = store.parser.parse(lines)
             var draft = EntryDraft(store.entry(from: r), isNew: true)
             draft.hint = r.problems.isEmpty ? nil : r.problems.joined(separator: "，")
             editing = draft
@@ -115,7 +122,7 @@ struct EntryRow: View {
             Image(systemName: cat.icon).frame(width: 28).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.merchant.isEmpty ? cat.name : entry.merchant).lineLimit(1)
-                Text("\(cat.name) · \(entry.date.formatted(date: .omitted, time: .shortened))")
+                Text("\(cat.name)\(entry.dayOnly == true ? "" : " · " + entry.date.formatted(date: .omitted, time: .shortened))")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
