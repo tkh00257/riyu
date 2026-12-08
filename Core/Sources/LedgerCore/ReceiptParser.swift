@@ -110,8 +110,9 @@ public struct ReceiptParser {
         var guessed = false
         if when == nil {
             // 没有完整日期，但写了“昨日 18:32”这类的，只有一个就用它。
-            let s = Set(sorted.filter { $0.y > 0.06 && !$0.text.trimmingCharacters(in: .whitespaces).prefix(1).allSatisfy(\.isNumber) || $0.text.contains("月") || $0.text.contains("/") }
-                .compactMap { stamp($0.text, now: now) })
+            // 只有钟点、没有日子的不算。
+            let dated = sorted.filter { $0.y > 0.06 && Self.groups(#"^(\s*\d{1,2}[:：]\d{2}.*)$"#, $0.text) == nil }
+            let s = Set(dated.compactMap { stamp($0.text, now: now) })
             if s.count == 1 { when = s.first }
         }
         if Self.isRide(all) {
@@ -155,7 +156,8 @@ public struct ReceiptParser {
             let text = line.text
             if Self.looksLikeDate(text) { continue }
             let ns = text as NSString
-            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let found = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in found {
                 func g(_ i: Int) -> String {
                     let r = m.range(at: i)
                     return r.location == NSNotFound ? "" : ns.substring(with: r)
@@ -193,9 +195,13 @@ public struct ReceiptParser {
                 }
                 let over = lines.filter { $0.y < line.y - 0.005 && line.y - $0.y < 0.045 && abs($0.x - line.x) < 0.06 }
                     .map { Self.normalize($0.text) }
+                // “19.54 优惠3.15元”连成一行时，打头的是实付，后面的小字常被认错，一律不当金额。
+                let isTrailing = m.range.location > 0 && found.first?.range.location == 0
+                    && !Self.goodContext.contains { label.contains($0) }
                 let isBad = Self.badContext.contains { label.contains($0) }
                     || ["优惠", "红包", "立减", "积分"].contains { after.hasPrefix($0) }
                     || over.contains { t in ["余额", "馀额", "Balance"].contains { t.hasPrefix($0) } }
+                    || isTrailing
                 if isBad { score -= 4 }
                 if Self.goodContext.contains(where: { row.contains($0) }) { score += 1.5 }
                 let sign = signText.isEmpty ? 0 : (signText == "+" ? 1 : -1)
@@ -232,6 +238,8 @@ public struct ReceiptParser {
     static func normalize(_ t: String) -> String {
         let hans = t.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? t
         return hans.replacingOccurrences(of: "帐", with: "账")
+            // “星期一”的“一”常被认成横线。
+            .replacingOccurrences(of: "(星期|礼拜|周)[-–—−ー]", with: "$1一", options: .regularExpression)
             .replacingOccurrences(of: "[–—−]", with: "-", options: .regularExpression)
     }
 

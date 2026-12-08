@@ -113,7 +113,11 @@ extension ReceiptParser {
         var rows: [ParsedRow] = []
         var incomplete = 0
         for (i, a) in amounts.enumerated() {
-            guard let when = stamps.last(where: { $0.y < a.line.y }) else {
+            // 中间有个没认出来的时间，就别拿更早的那个顶替。
+            guard let when = stamps.last(where: { $0.y < a.line.y }),
+                  !sorted.contains(where: { l in
+                      l.x > 0.25 && l.y > when.y + 0.005 && l.y < a.line.y && Self.groups(#"(\d{1,2}[:：]\d{2})\s*$"#, l.text) != nil
+                  }) else {
                 incomplete += 1
                 continue
             }

@@ -198,6 +198,7 @@ final class LedgerCoreTests: XCTestCase {
         XCTAssertEqual(parser.stamp("昨天20:26", now: now), day(2026, 12, 8, 20, 26))
         XCTAssertNil(parser.stamp("每周一会员日 20:26", now: now))
         XCTAssertNil(parser.stamp("昨天", now: now))
+        XCTAssertEqual(parser.stamp("星期—18:32", now: now), day(2026, 12, 7, 18, 32))
         XCTAssertNil(d("周大福"))
     }
 
