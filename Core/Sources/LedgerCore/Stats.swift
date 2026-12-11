@@ -46,6 +46,14 @@ public enum Stats {
         return spent(data, from: start, to: end)
     }
 
+    /// 上个月同期的支出：上个月 1 号到上个月的“今天此刻”。月底日子不够时按上个月最后一天算（3 月 31 日对 2 月底）。
+    public static func spentSamePeriodLastMonth(_ data: AppData, now: Date, calendar cal: Calendar) -> Int {
+        let thisMonth = Days.monthStart(now, cal)
+        guard let lastMonth = cal.date(byAdding: .month, value: -1, to: thisMonth),
+              let sameMoment = cal.date(byAdding: .month, value: -1, to: now) else { return 0 }
+        return spent(data, from: lastMonth, to: min(sameMoment, thisMonth))
+    }
+
     /// 最近 count 个自然月（含本月），从早到晚；没有账的月份也列出来，金额为 0。
     public static func months(_ data: AppData, count: Int, now: Date, calendar cal: Calendar) -> [MonthTotal] {
         let current = Days.monthStart(now, cal)

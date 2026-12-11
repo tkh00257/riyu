@@ -95,4 +95,15 @@ final class StatsTests: XCTestCase {
         let reread = try Backup.decode(JSONSerialization.data(withJSONObject: old))
         XCTAssertNil(reread.balance)
     }
+
+    func testSamePeriodLastMonth() {
+        var d = data
+        d.entries = [spend(1000, day(2026, 11, 3)), spend(2000, day(2026, 11, 11, 14)),
+                     spend(4000, day(2026, 11, 11, 16)),      // 比“此刻”晚，不算
+                     spend(8000, day(2026, 11, 25)), spend(500, day(2026, 12, 2))]
+        XCTAssertEqual(Stats.spentSamePeriodLastMonth(d, now: day(2026, 12, 11, 15), calendar: cal), 3000)
+        // 3 月 31 日对的是 2 月底，整个 2 月都算
+        d.entries = [spend(1000, day(2027, 2, 1)), spend(2000, day(2027, 2, 28, 20)), spend(300, day(2027, 3, 1))]
+        XCTAssertEqual(Stats.spentSamePeriodLastMonth(d, now: day(2027, 3, 31, 23), calendar: cal), 3000)
+    }
 }

@@ -69,9 +69,13 @@ struct StatsView: View {
             if m.incomeMinor > 0 {
                 LabeledContent("收入", value: Money.format(m.incomeMinor, main, cents: false))
             }
-            if let prev, prev.expenseMinor > 0 {
-                let d = m.expenseMinor - prev.expenseMinor
-                LabeledContent("比上个月") {
+            // 本月还没过完，跟上个月同一段时间比；过完的月份跟上个月整月比。
+            let isCurrent = m.id == months.last?.id
+            let base = isCurrent ? Stats.spentSamePeriodLastMonth(store.data, now: Date(), calendar: store.calendar)
+                                 : (prev?.expenseMinor ?? 0)
+            if prev != nil, base > 0 {
+                let d = m.expenseMinor - base
+                LabeledContent(isCurrent ? "比上月同期" : "比上个月") {
                     Text(d == 0 ? "持平" : (d > 0 ? "多 " : "少 ") + Money.format(abs(d), main, cents: false))
                         .foregroundStyle(d > 0 ? Color.red : Color.green)
                 }
