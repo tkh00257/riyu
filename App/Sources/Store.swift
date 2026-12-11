@@ -227,6 +227,15 @@ enum Demo {
         d.entries = [e(1, 2500, .CNY, "示例面馆", "food"), e(3, 3800, .HKD, "示例咖啡", "coffee"),
                      e(1500, 6300, .HKD, "示例茶餐厅", "food"), e(1600, 5500, .HKD, "跨境巴士", "commute"),
                      e(3000, 12900, .CNY, "示例超市", "shopping", .manual)]
+        // 前几个月的账，给统计页的图用。
+        for (back, total) in [(5, 520_000), (4, 610_000), (3, 480_000), (2, 705_000), (1, 590_000)] {
+            guard let day = cal.date(byAdding: .month, value: -back, to: now) else { continue }
+            d.entries.append(Entry(kind: .expense, amountMinor: 500_000, currency: .HKD, merchant: "房租", categoryID: "home",
+                                   date: day, source: .recurring))
+            d.entries.append(Entry(kind: .expense, amountMinor: total - 500_000, currency: .HKD, merchant: "示例餐厅",
+                                   categoryID: "food", date: day, source: .manual))
+        }
+        d.balance = Balance(amountMinor: 3_200_000, currency: .HKD, setAt: now.addingTimeInterval(-2 * 86400))
         d.recurring = [Recurring(name: "房租", kind: .expense, amountMinor: 500_000, currency: .CNY, categoryID: "home",
                                  day: 1, startDate: now)]
         d.plan = PlanBuilder.build(firstMonth: now, count: 6, startCash: 1_000_000, monthlyCash: 300_000,

@@ -1,0 +1,142 @@
+import SwiftUI
+import Charts
+import LedgerCore
+
+/// 每个月花了多少：柱状图 + 选中月份的分类明细 + 逐月列表。
+struct StatsView: View {
+    @EnvironmentObject var store: Store
+    @State private var pickedID: String?
+    @State private var dragLabel: String?
+
+    var body: some View {
+        let main = store.data.settings.mainCurrency
+        let all = Stats.months(store.data, count: 12, now: Date(), calendar: store.calendar)
+        // 第一笔账之前的空月份不画。
+        let shown = Array(all.drop { $0.expenseMinor == 0 && $0.incomeMinor == 0 && $0.id != all.last?.id })
+        let picked = shown.first { $0.id == pickedID } ?? shown.last
+        let hasAny = shown.contains { $0.expenseMinor > 0 }
+        NavigationStack {
+            List {
+                if hasAny, let picked {
+                    Section {
+                        chart(shown, picked: picked)
+                    } footer: {
+                        Text("点柱子看那个月。包括房租等固定开支，不含收入。")
+                    }
+                    detail(picked, in: shown, main: main)
+                    Section("每月") {
+                        ForEach(shown.reversed()) { m in
+                            Button { pickedID = m.id } label: {
+                                LabeledContent(title(m)) {
+                                    Text(Money.format(m.expenseMinor, main, cents: false))
+                                        .foregroundStyle(m.id == picked.id ? Color.accentColor : Color.primary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .monospacedDigit()
+                } else {
+                    ContentUnavailableView("还没有支出", systemImage: "chart.bar",
+                                           description: Text("记几笔账之后，这里会按月画出你花了多少。"))
+                }
+            }
+            .navigationTitle("统计")
+        }
+    }
+
+    private func chart(_ months: [MonthTotal], picked: MonthTotal) -> some View {
+        Chart(months) { m in
+            BarMark(x: .value("月份", "\(m.month)月"), y: .value("支出", Double(m.expenseMinor) / 100))
+                .foregroundStyle(m.id == picked.id ? Color.accentColor : Color.accentColor.opacity(0.35))
+                .cornerRadius(4)
+        }
+        .chartXSelection(value: $dragLabel)
+        .onChange(of: dragLabel) { _, label in
+            // 松手后系统会把选择清空，所以另存一份。
+            if let label, let m = months.first(where: { "\($0.month)月" == label }) { pickedID = m.id }
+        }
+        .frame(height: 220)
+        .padding(.vertical, 8)
+    }
+
+    private func detail(_ m: MonthTotal, in months: [MonthTotal], main: Currency) -> some View {
+        let prev = months.firstIndex { $0.id == m.id }.flatMap { $0 > 0 ? months[$0 - 1] : nil }
+        let cats = Stats.byCategory(store.data, month: m.start, calendar: store.calendar)
+        return Section(title(m)) {
+            LabeledContent("支出", value: Money.format(m.expenseMinor, main, cents: false))
+            if m.incomeMinor > 0 {
+                LabeledContent("收入", value: Money.format(m.incomeMinor, main, cents: false))
+            }
+            if let prev, prev.expenseMinor > 0 {
+                let d = m.expenseMinor - prev.expenseMinor
+                LabeledContent("比上个月") {
+                    Text(d == 0 ? "持平" : (d > 0 ? "多 " : "少 ") + Money.format(abs(d), main, cents: false))
+                        .foregroundStyle(d > 0 ? Color.red : Color.green)
+                }
+            }
+            ForEach(cats, id: \.categoryID) { c in
+                let cat = store.category(c.categoryID)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label(cat.name, systemImage: cat.icon)
+                        Spacer()
+                        Text(Money.format(c.minor, main, cents: false))
+                    }
+                    ProgressView(value: Double(c.minor), total: Double(max(1, m.expenseMinor)))
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .monospacedDigit()
+    }
+
+    private func title(_ m: MonthTotal) -> String {
+        let year = store.calendar.component(.year, from: m.start)
+        return year == store.calendar.component(.year, from: Date()) ? "\(m.month)月" : "\(year)年\(m.month)月"
+    }
+}
+
+/// 填总余额。之后记的支出自动扣掉，收入自动加上。
+struct BalanceForm: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var minor: Int?
+
+    init(current: Int?) {
+        _minor = State(initialValue: current.flatMap { $0 >= 0 ? $0 : nil })
+    }
+
+    var body: some View {
+        let main = store.data.settings.mainCurrency
+        NavigationStack {
+            Form {
+                Section {
+                    MoneyField(title: "现在总共有", currency: main, minor: $minor)
+                } footer: {
+                    Text("填所有账户加起来现在有多少钱。之后记的支出会自动扣掉，收入会自动加上；对不上时回来重填一次就行。")
+                }
+                if store.data.balance != nil {
+                    Section {
+                        Button("不显示余额", role: .destructive) {
+                            if store.update({ $0.balance = nil }) { dismiss() }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("总余额")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        guard let minor else { return }
+                        if store.update({ $0.balance = Balance(amountMinor: minor, currency: main, setAt: Date()) }) { dismiss() }
+                    }
+                    .disabled(minor == nil)
+                }
+            }
+        }
+    }
+}

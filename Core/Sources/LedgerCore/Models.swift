@@ -191,5 +191,7 @@ public struct AppData: Codable, Equatable, Sendable {
     public var learned: [String: String] = [:]
     /// yyyy-MM-dd → 当天是否算休息日（覆盖周末规则）。
     public var restOverrides: [String: Bool] = [:]
+    /// 1.3 新增，旧账本和旧备份里没有，读出来是 nil。
+    public var balance: Balance?
     public init() {}
 }

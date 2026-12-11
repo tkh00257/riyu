@@ -52,7 +52,7 @@ jobs:
           mkdir -p shots
           shot() { sleep 6; xcrun simctl io "$ID" screenshot "shots/$1.png"; }
           run() { xcrun simctl launch --terminate-running-process "$ID" app.riyu.ledger "$@"; }
-          for t in 0 1 2 3; do run -demo -tab $t; shot "tab$t"; done
+          for t in 0 1 2 3 4; do run -demo -tab $t; shot "tab$t"; done
           xcrun simctl ui "$ID" appearance dark
           run -demo -tab 0; shot dark
           xcrun simctl ui "$ID" appearance light

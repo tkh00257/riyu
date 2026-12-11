@@ -9,6 +9,7 @@ struct TodayView: View {
     @State private var showBudget = false
     @State private var isReading = false
     @State private var batch: BatchDraft?
+    @State private var editingBalance = false
 
     var body: some View {
         // 每分钟刷新一次，跨过零点后数字会自动换成新的一天。
@@ -60,6 +61,7 @@ struct TodayView: View {
                         LabeledContent("本期还剩", value: "\(b.daysLeft) 天")
                     }
                 }
+                spending(now: now, main: main)
                 Section("今天的账") {
                     if today.isEmpty {
                         Text("还没有记账。付款后敲两下手机背面，或点右上角手动记。").foregroundStyle(.secondary)
@@ -83,12 +85,36 @@ struct TodayView: View {
             .sheet(item: $editing) { EntryEditor(draft: $0) }
             .sheet(item: $batch) { BatchReview(draft: $0) }
             .sheet(isPresented: $showBudget) { NavigationStack { BudgetForm(showsDone: true) } }
+            .sheet(isPresented: $editingBalance) { BalanceForm(current: Stats.balance(store.data)) }
             .onChange(of: photo) { _, item in
                 guard let item else { return }
                 photo = nil
                 Task { await read(item) }
             }
         }
+    }
+
+    /// 今天、本月花了多少，以及总余额。
+    private func spending(now: Date, main: Currency) -> some View {
+        Section {
+            LabeledContent("今天已花", value: Money.format(Stats.spentToday(store.data, now: now, calendar: store.calendar), main, cents: false))
+            LabeledContent("\(store.calendar.component(.month, from: now))月已花",
+                           value: Money.format(Stats.spentThisMonth(store.data, now: now, calendar: store.calendar), main, cents: false))
+            Button { editingBalance = true } label: {
+                LabeledContent("总余额") {
+                    if let left = Stats.balance(store.data) {
+                        Text(Money.format(left, main, cents: false)).foregroundStyle(left >= 0 ? Color.primary : Color.red)
+                    } else {
+                        Text("点这里填").foregroundStyle(Color.accentColor)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } footer: {
+            Text("这里算全部支出，包括房租等固定开支；上面的额度只算日常开销。")
+        }
+        .monospacedDigit()
     }
 
     private func read(_ item: PhotosPickerItem) async {
