@@ -33,9 +33,8 @@ struct RootView: View {
         TabView(selection: $tab) {
             TodayView().tabItem { Label("今天", systemImage: "sun.max") }.tag(0)
             EntriesView().tabItem { Label("账目", systemImage: "list.bullet") }.tag(1)
-            PlanView().tabItem { Label("计划", systemImage: "calendar") }.tag(2)
-            StatsView().tabItem { Label("统计", systemImage: "chart.bar") }.tag(3)
-            SettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(4)
+            StatsView().tabItem { Label("统计", systemImage: "chart.bar") }.tag(2)
+            SettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
         }
         .alert("提示", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
             Button("知道了", role: .cancel) {}

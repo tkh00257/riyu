@@ -7,6 +7,7 @@ struct StatsView: View {
     @EnvironmentObject var store: Store
     @State private var pickedID: String?
     @State private var dragLabel: String?
+    @State private var editingBalance = false
 
     var body: some View {
         let main = store.data.settings.mainCurrency
@@ -17,6 +18,7 @@ struct StatsView: View {
         let hasAny = shown.contains { $0.expenseMinor > 0 }
         NavigationStack {
             List {
+                balanceSection(main: main)
                 if hasAny, let picked {
                     Section {
                         chart(shown, picked: picked)
@@ -43,6 +45,33 @@ struct StatsView: View {
                 }
             }
             .navigationTitle("统计")
+            .sheet(isPresented: $editingBalance) { BalanceForm(current: Stats.balance(store.data)) }
+        }
+    }
+
+    /// 总余额：填一次，之后每记一笔支出就扣掉，收入就加上。
+    private func balanceSection(main: Currency) -> some View {
+        Section {
+            Button { editingBalance = true } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("总余额").font(.subheadline).foregroundStyle(.secondary)
+                    if let left = Stats.balance(store.data) {
+                        Text(Money.format(left, main, cents: false))
+                            .font(.system(size: 40, weight: .semibold, design: .rounded))
+                            .foregroundStyle(left >= 0 ? Color.primary : Color.red)
+                    } else {
+                        Text("点这里填现在总共有多少钱").foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .monospacedDigit()
+        } footer: {
+            if let b = store.data.balance {
+                Text("\(b.setAt.formatted(.dateTime.month().day().hour().minute())) 填的，之后记的支出自动扣掉、收入自动加上。对不上就点一下重填。")
+            }
         }
     }
 
