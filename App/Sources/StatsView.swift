@@ -21,9 +21,13 @@ struct StatsView: View {
                 balanceSection(main: main)
                 if hasAny, let picked {
                     Section {
-                        chart(shown, picked: picked)
+                        VStack(alignment: .leading, spacing: 0) {
+                            headline(picked, in: shown, main: main)
+                            chart(shown, picked: picked, main: main).padding(.top, 16)
+                        }
+                        .padding(.vertical, 8)
                     } footer: {
-                        Text("点柱子看那个月。包括房租等固定开支，不含收入。")
+                        Text("点柱子看那个月 · 港币以外按汇率换算 · 含房租等固定开支，不含收入")
                     }
                     detail(picked, in: shown, main: main)
                     Section("每月") {
@@ -54,7 +58,11 @@ struct StatsView: View {
         Section {
             Button { editingBalance = true } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("总余额").font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        Text("总余额").font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        if store.data.balance != nil { Text("重填").font(.subheadline).foregroundStyle(Color.accentColor) }
+                    }
                     if let left = Stats.balance(store.data) {
                         Text(Money.format(left, main, cents: false))
                             .font(.system(size: 40, weight: .semibold, design: .rounded))
@@ -75,51 +83,88 @@ struct StatsView: View {
         }
     }
 
-    private func chart(_ months: [MonthTotal], picked: MonthTotal) -> some View {
-        Chart(months) { m in
-            BarMark(x: .value("月份", "\(m.month)月"), y: .value("支出", Double(m.expenseMinor) / 100))
-                .foregroundStyle(m.id == picked.id ? Color.accentColor : Color.accentColor.opacity(0.35))
-                .cornerRadius(4)
+    /// 图上方先给结论：这个月花了多少，比上个月多还是少。
+    private func headline(_ m: MonthTotal, in months: [MonthTotal], main: Currency) -> some View {
+        let isCurrent = m.id == months.last?.id
+        let prev = months.firstIndex { $0.id == m.id }.flatMap { $0 > 0 ? months[$0 - 1] : nil }
+        let base = isCurrent ? Stats.spentSamePeriodLastMonth(store.data, now: Date(), calendar: store.calendar)
+                             : (prev?.expenseMinor ?? 0)
+        let d = m.expenseMinor - base
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(isCurrent ? "\(title(m))至今花了" : "\(title(m))花了").font(.subheadline).foregroundStyle(.secondary)
+            Text(Money.format(m.expenseMinor, main, cents: false)).font(.title.weight(.semibold)).monospacedDigit()
+            if let prev, base > 0 {
+                let which = isCurrent ? "比\(prev.month)月同期" : "比\(prev.month)月"
+                Label(d == 0 ? "\(which)持平" : "\(which)\(d > 0 ? "多" : "少") \(Money.format(abs(d), main, cents: false))",
+                      systemImage: d > 0 ? "arrow.up" : (d < 0 ? "arrow.down" : "equal"))
+                    .font(.subheadline).monospacedDigit()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func chart(_ months: [MonthTotal], picked: MonthTotal, main: Currency) -> some View {
+        // 月均只算过完的月份，本月还没过完不算进去。
+        let full = months.dropLast().filter { $0.expenseMinor > 0 }
+        let avg = full.isEmpty ? nil : Double(full.reduce(0) { $0 + $1.expenseMinor }) / Double(full.count) / 100
+        return Chart {
+            ForEach(months) { m in
+                BarMark(x: .value("月份", "\(m.month)月"), y: .value("支出", Double(m.expenseMinor) / 100))
+                    .foregroundStyle(m.id == picked.id ? Color.accentColor : Color(.systemGray3))
+                    .cornerRadius(5)
+            }
+            if let avg {
+                RuleMark(y: .value("月均", avg))
+                    .foregroundStyle(Color.secondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .annotation(position: .top, alignment: .leading) {
+                        Text("月均 \(Money.format(Int(avg * 100), main, cents: false))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing) { v in
+                AxisGridLine()
+                AxisValueLabel { if let y = v.as(Double.self) { Text(short(y)) } }
+            }
         }
         .chartXSelection(value: $dragLabel)
         .onChange(of: dragLabel) { _, label in
             // 松手后系统会把选择清空，所以另存一份。
             if let label, let m = months.first(where: { "\($0.month)月" == label }) { pickedID = m.id }
         }
-        .frame(height: 220)
-        .padding(.vertical, 8)
+        .frame(height: 200)
+    }
+
+    /// 纵轴标签尽量短：5千、1.2万。
+    private func short(_ y: Double) -> String {
+        if y >= 10_000 { return String(format: y.truncatingRemainder(dividingBy: 10_000) == 0 ? "%.0f万" : "%.1f万", y / 10_000) }
+        if y >= 1_000 { return String(format: y.truncatingRemainder(dividingBy: 1_000) == 0 ? "%.0f千" : "%.1f千", y / 1_000) }
+        return String(format: "%.0f", y)
     }
 
     private func detail(_ m: MonthTotal, in months: [MonthTotal], main: Currency) -> some View {
-        let prev = months.firstIndex { $0.id == m.id }.flatMap { $0 > 0 ? months[$0 - 1] : nil }
         let cats = Stats.byCategory(store.data, month: m.start, calendar: store.calendar)
-        return Section(title(m)) {
-            LabeledContent("支出", value: Money.format(m.expenseMinor, main, cents: false))
-            if m.incomeMinor > 0 {
-                LabeledContent("收入", value: Money.format(m.incomeMinor, main, cents: false))
-            }
-            // 本月还没过完，跟上个月同一段时间比；过完的月份跟上个月整月比。
-            let isCurrent = m.id == months.last?.id
-            let base = isCurrent ? Stats.spentSamePeriodLastMonth(store.data, now: Date(), calendar: store.calendar)
-                                 : (prev?.expenseMinor ?? 0)
-            if prev != nil, base > 0 {
-                let d = m.expenseMinor - base
-                LabeledContent(isCurrent ? "比上月同期" : "比上个月") {
-                    Text(d == 0 ? "持平" : (d > 0 ? "多 " : "少 ") + Money.format(abs(d), main, cents: false))
-                        .foregroundStyle(d > 0 ? Color.red : Color.green)
-                }
-            }
+        return Section("\(title(m)) · 按分类") {
             ForEach(cats, id: \.categoryID) { c in
                 let cat = store.category(c.categoryID)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Label(cat.name, systemImage: cat.icon)
+                        Text(cat.name)
                         Spacer()
                         Text(Money.format(c.minor, main, cents: false))
                     }
-                    ProgressView(value: Double(c.minor), total: Double(max(1, m.expenseMinor)))
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(c.minor), total: Double(max(1, m.expenseMinor))).tint(Color.primary)
+                        Text("\(Int((Double(c.minor) / Double(max(1, m.expenseMinor)) * 100).rounded()))%")
+                            .font(.footnote).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                    }
                 }
                 .accessibilityElement(children: .combine)
+            }
+            if m.incomeMinor > 0 {
+                LabeledContent("这个月收入", value: "+" + Money.format(m.incomeMinor, main, cents: false))
             }
         }
         .monospacedDigit()

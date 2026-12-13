@@ -9,7 +9,6 @@ struct TodayView: View {
     @State private var showBudget = false
     @State private var isReading = false
     @State private var batch: BatchDraft?
-    @State private var editingBalance = false
 
     var body: some View {
         // 每分钟刷新一次，跨过零点后数字会自动换成新的一天。
@@ -28,37 +27,40 @@ struct TodayView: View {
             List {
                 Section {
                     if b.isConfigured {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
                             Text(b.leftMinor >= 0 ? "今天还能花" : "今天超了")
-                                .font(.headline).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(.secondary)
                             Text(Money.format(abs(b.leftMinor), main, cents: false))
-                                .font(.system(size: 58, weight: .semibold, design: .rounded))
+                                .font(.system(size: 56, weight: .semibold, design: .rounded))
                                 .monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
                                 .foregroundStyle(b.leftMinor >= 0 ? Color.primary : Color.red)
-                            ProgressView(value: min(1, Double(b.spentTodayMinor) / Double(max(1, b.limitMinor))))
-                                .tint(b.leftMinor >= 0 ? Color.accentColor : Color.red)
-                            Text("今天额度 \(Money.format(b.limitMinor, main, cents: false))，已花 \(Money.format(b.spentTodayMinor, main, cents: false))")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                            DayMeter(spent: b.spentTodayMinor, limit: b.limitMinor).padding(.top, 4)
+                            HStack {
+                                Text("已花 \(Money.format(b.spentTodayMinor, main, cents: false))")
+                                Spacer()
+                                Text("额度 \(Money.format(b.limitMinor, main, cents: false))")
+                            }
+                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                         }
                         .padding(.vertical, 8)
                         .accessibilityElement(children: .combine)
+                        if store.data.settings.budgetMode == .fixed {
+                            Toggle("今天算休息日", isOn: Binding(get: { b.isRestDay }, set: { v in
+                                store.update { $0.restOverrides[Days.key(now, store.calendar)] = v }
+                            }))
+                        } else {
+                            LabeledContent("本期还剩", value: "\(b.daysLeft) 天 · \(Money.format(max(0, store.data.settings.periodBudgetMinor - b.spentPeriodMinor), main, cents: false))")
+                                .monospacedDigit()
+                        }
                     } else {
-                        Button("先设预算，才能算今天还能花多少") { showBudget = true }
-                    }
-                    Picker("算法", selection: Binding(get: { store.data.settings.budgetMode },
-                                                    set: { m in store.update { $0.settings.budgetMode = m } })) {
-                        Text("剩余平摊").tag(BudgetMode.remaining)
-                        Text("固定额度").tag(BudgetMode.fixed)
-                    }
-                    .pickerStyle(.segmented)
-                    if store.data.settings.budgetMode == .fixed {
-                        Toggle("今天算休息日", isOn: Binding(get: { b.isRestDay }, set: { v in
-                            store.update { $0.restOverrides[Days.key(now, store.calendar)] = v }
-                        }))
-                    } else if b.isConfigured {
-                        LabeledContent("本期已花 / 预算",
-                                       value: "\(Money.format(b.spentPeriodMinor, main, cents: false)) / \(Money.format(store.data.settings.periodBudgetMinor, main, cents: false))")
-                        LabeledContent("本期还剩", value: "\(b.daysLeft) 天")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("还没设预算").font(.headline)
+                            Text("设一个每月预算，日余每天告诉你还能花多少。").font(.subheadline).foregroundStyle(.secondary)
+                            Button("设预算") { showBudget = true }
+                                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+                                .padding(.top, 8)
+                        }
+                        .padding(.vertical, 8)
                     }
                 }
                 spending(now: now, main: main)
@@ -85,7 +87,6 @@ struct TodayView: View {
             .sheet(item: $editing) { EntryEditor(draft: $0) }
             .sheet(item: $batch) { BatchReview(draft: $0) }
             .sheet(isPresented: $showBudget) { NavigationStack { BudgetForm(showsDone: true) } }
-            .sheet(isPresented: $editingBalance) { BalanceForm(current: Stats.balance(store.data)) }
             .onChange(of: photo) { _, item in
                 guard let item else { return }
                 photo = nil
@@ -94,27 +95,31 @@ struct TodayView: View {
         }
     }
 
-    /// 今天、本月花了多少，以及总余额。
+    /// 今天、本月一共花了多少（全部支出）。
     private func spending(now: Date, main: Currency) -> some View {
         Section {
-            LabeledContent("今天已花", value: Money.format(Stats.spentToday(store.data, now: now, calendar: store.calendar), main, cents: false))
-            LabeledContent("\(store.calendar.component(.month, from: now))月已花",
-                           value: Money.format(Stats.spentThisMonth(store.data, now: now, calendar: store.calendar), main, cents: false))
-            Button { editingBalance = true } label: {
-                LabeledContent("总余额") {
-                    if let left = Stats.balance(store.data) {
-                        Text(Money.format(left, main, cents: false)).foregroundStyle(left >= 0 ? Color.primary : Color.red)
-                    } else {
-                        Text("点这里填").foregroundStyle(Color.accentColor)
-                    }
-                }
-                .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                tile("今天花了", Stats.spentToday(store.data, now: now, calendar: store.calendar), main)
+                Divider()
+                tile("\(store.calendar.component(.month, from: now))月花了",
+                     Stats.spentThisMonth(store.data, now: now, calendar: store.calendar), main)
+                    .padding(.leading, 16)
             }
-            .buttonStyle(.plain)
+            .padding(.vertical, 4)
         } footer: {
-            Text("这里算全部支出，包括房租等固定开支；上面的额度只算日常开销。")
+            Text(BudgetEngine.today(store.data, now: now, calendar: store.calendar).isConfigured
+                 ? "含房租等固定开支；上面的额度只算日常开销。" : "含房租等固定开支。")
         }
-        .monospacedDigit()
+    }
+
+    private func tile(_ title: String, _ minor: Int, _ main: Currency) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            Text(Money.format(minor, main, cents: false)).font(.title2.weight(.semibold)).monospacedDigit()
+                .minimumScaleFactor(0.6).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private func read(_ item: PhotosPickerItem) async {
@@ -145,17 +150,22 @@ struct EntryRow: View {
         let cat = store.category(entry.categoryID)
         let main = store.data.settings.mainCurrency
         HStack(spacing: 12) {
-            Image(systemName: cat.icon).frame(width: 28).foregroundStyle(Color.accentColor)
+            Image(systemName: cat.icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color(.tertiarySystemFill)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.merchant.isEmpty ? cat.name : entry.merchant).lineLimit(1)
-                Text("\(cat.name)\(entry.dayOnly == true ? "" : " · " + entry.date.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary)
+                let sub = subtitle(cat.name)
+                if !sub.isEmpty {
+                    Text(sub).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text((entry.kind == .income ? "+" : "") + Money.format(entry.amountMinor, entry.currency))
                     .monospacedDigit()
-                    .foregroundStyle(entry.kind == .income ? Color.green : Color.primary)
                 if entry.currency != main {
                     Text("≈ \(Money.format(store.money(entry), main))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -163,5 +173,31 @@ struct EntryRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    /// 有商家名时副标题写分类；没有时标题已经是分类，副标题只写时间。
+    private func subtitle(_ category: String) -> String {
+        let time = entry.dayOnly == true ? "" : entry.date.formatted(date: .omitted, time: .shortened)
+        let showsCategory = !entry.merchant.isEmpty && entry.merchant != category
+        return [showsCategory ? category : "", time].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// 今天额度的 24 格：用掉的变灰，剩下的是主色；超了全红。
+struct DayMeter: View {
+    let spent: Int
+    let limit: Int
+
+    var body: some View {
+        let over = spent > limit
+        let used = limit <= 0 ? 24 : min(24, Int((Double(spent) / Double(limit) * 24).rounded(.up)))
+        HStack(spacing: 3) {
+            ForEach(0..<24, id: \.self) { i in
+                Capsule()
+                    .fill(over ? Color.red : (i < used ? Color(.systemGray4) : Color.accentColor))
+                    .frame(height: 14)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

@@ -99,6 +99,16 @@ struct BudgetForm: View {
         let main = store.data.settings.mainCurrency
         Form {
             Section {
+                Picker("每天额度怎么算", selection: Binding(get: { store.data.settings.budgetMode },
+                                                     set: { m in store.update { $0.settings.budgetMode = m } })) {
+                    Text("剩余平摊").tag(BudgetMode.remaining)
+                    Text("固定额度").tag(BudgetMode.fixed)
+                }
+                .pickerStyle(.segmented)
+            } footer: {
+                Text("剩余平摊：本期还剩多少钱，平摊到剩下的每一天。固定额度：上班日、休息日各一个固定数。")
+            }
+            Section {
                 MoneyField(title: "每期预算", currency: main, minor: money(\.periodBudgetMinor))
                 Stepper("每月 \(store.data.settings.periodStartDay) 号开始",
                         value: Binding(get: { store.data.settings.periodStartDay },
